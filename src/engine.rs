@@ -792,6 +792,10 @@ impl Engine {
         self.events.clipboard_bytes = 0;
         std::mem::take(&mut self.events.clipboard)
     }
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        unsafe { gmux_engine_set_visible(self.raw.as_ptr(), visible) }
+    }
+
     pub(crate) fn use_view_appearance(&mut self, view: &EngineView) -> anyhow::Result<()> {
         let result =
             unsafe { gmux_engine_use_view_appearance(self.raw.as_ptr(), view.raw.as_ptr()) };
@@ -3690,6 +3694,30 @@ mod tests {
             engine.write(queries);
             assert_eq!(engine.take_events().0, expected.as_bytes());
         }
+    }
+    #[test]
+    fn visibility_queries_and_mode_follow_the_view_across_resets() {
+        let mut engine = Engine::new().unwrap();
+        engine.write(b"\x1b[?998n\x1b[?2033$p");
+        assert_eq!(engine.take_events().0, b"\x1b[?999;2n\x1b[?2033;2$y");
+        engine.set_visible(true);
+        engine.write(b"\x1b[?2033h\x1b[?2033h\x1b[?2033$p");
+        assert_eq!(
+            engine.take_events().0,
+            b"\x1b[?999;1n\x1b[?999;1n\x1b[?2033;1$y"
+        );
+        engine.set_visible(true);
+        engine.set_visible(false);
+        engine.write(b"\x1b[?2033l");
+        engine.set_visible(true);
+        assert_eq!(engine.take_events().0, b"\x1b[?999;2n");
+        engine.set_visible(false);
+        engine.write(b"\x1b[?2033h\x1bc\x1b[?998n\x1b[?2033$p");
+        engine.set_visible(true);
+        assert_eq!(
+            engine.take_events().0,
+            b"\x1b[?999;2n\x1b[?999;2n\x1b[?2033;2$y"
+        );
     }
     #[test]
     fn in_band_size_reports_use_current_geometry_once_per_enable_or_resize() {

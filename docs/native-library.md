@@ -40,7 +40,9 @@ transfer and storage resources. The
 [Kitty animation patch](../scripts/patches/ghostty-kitty-animation.patch) ticks
 visible images and reports changed frames. The
 [Kitty geometry patch](../scripts/patches/ghostty-kitty-geometry.patch) preserves
-clipped placement footprints and projects them for each viewport. An external
+clipped placement footprints and projects them for each viewport. The
+[visibility patch](../scripts/patches/ghostty-visibility.patch) lets the daemon
+set the pane visibility used by Ghostty's DEC 2033 reports. An external
 `GHOSTTY_PREFIX` must provide this exact revision with the integration patches.
 Ghostty implementation types stay inside the C bridge; Rust and frontend clients
 use Gmux's declarations.
@@ -81,6 +83,7 @@ follow the same rules.
 | DA2 (`CSI > c`) | `CSI > 1 ; 0 ; 0 c` gives the VT220 model with zero firmware and ROM fields. DEC-aware applications use the model to select terminal behavior. XTVERSION (`CSI > q`) identifies Gmux and its version. [Terminal identification example](https://github.com/D-Modem/bbs/wiki/Terminal-Identification) |
 | DA3 (`CSI = c`) | `DCS ! \| 00000000 ST` gives a zero unit ID. The query serves hardware inventory on DEC terminals, so the reply contains no host or pane identifier. [DEC VT520 manual](https://vt100.net/dec/ek-vt520-rm.pdf) |
 | ENQ (`0x05`) | Silent, matching xterm's default empty answerback. Legacy hosts use answerback for terminal identification. [DEC VT101 guide](https://vt100.net/dec/ek-vt101-ug-002.pdf) · [xterm manual](https://invisible-island.net/xterm/manpage/xterm.html) |
+| Visibility (DEC 2033) | `CSI ? 998 n` queries once. Each `CSI ? 2033 h` reports immediately and enables changes until `CSI ? 2033 l` or reset. Replies are `CSI ? 999 ; 1 n` when any local or remote window shows the pane and `CSI ? 999 ; 2 n` otherwise. Inactive tabs, minimized or suspended windows and headless observers do not count. |
 | Window title (`CSI 21 t`) | Silent. VTTEST uses this query to verify xterm title reporting. Reporting it would send program-controlled text back as PTY input. [VTTEST window reports](https://github.com/ThomasDickey/vttest-snapshots/blob/master/xterm.c#L513-L609) |
 | DECRQCRA and XTCHECKSUM | Reporting is off because checksums can reveal screen contents. VTTEST uses rectangular checksums to verify rendered cells. With reporting off, XTCHECKSUM is ignored and the checksum extension stays at the library default of zero. [VTTEST checksums](https://invisible-island.net/vttest/vttest-checksums.html) |
 | Unrecognized OSC and APC | Discarded. The hook is for specific extensions, such as handling APC commands in a Kermit client. Gmux leaves the callback unset and the capture limit at zero. [Libghostty hook](https://lib.ghostty.org/vt/guide-custom-sequences.html) · [Kermit APC](https://www.kermitproject.org/ck10commandref.html) |

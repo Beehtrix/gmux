@@ -191,6 +191,11 @@ impl TerminalSession {
         self.engine
             .set_pty_password_input(self.pty_password_input())
     }
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        self.engine.set_visible(visible);
+        self.read_yielded |= self.engine.has_replies();
+    }
+
     pub(crate) fn use_view_appearance(
         &mut self,
         view: &crate::engine::EngineView,

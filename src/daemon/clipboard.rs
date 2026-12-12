@@ -618,10 +618,7 @@ impl Daemon {
             .filter(|(_, f)| f.binary_deadline.is_some_and(|at| at <= now))
             .map(|(&id, _)| id)
             .collect();
-        if !stalled.is_empty() {
-            self.git_dirty = true;
-        }
-        for id in stalled {
+        for &id in &stalled {
             let panes: Vec<_> = self
                 .clipboard
                 .pending
@@ -634,6 +631,10 @@ impl Daemon {
             }
             self.frontends.remove(&id);
             self.cancel_frontend_reads(id);
+        }
+        if !stalled.is_empty() {
+            self.git_dirty = true;
+            self.sync_views(None);
         }
         self.clipboard
             .rates

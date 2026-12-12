@@ -428,6 +428,7 @@ pub struct SessionManager {
     git_subscription_pending: bool,
     focused: ValueCell<bool>,
     visible: HashSet<u64>,
+    window_visible: bool,
     subscription_pending: bool,
     frame_interval: Duration,
     frame_interval_sent: bool,
@@ -815,6 +816,7 @@ impl SessionManager {
             git_subscription_pending: false,
             focused: ValueCell::new(false),
             visible: HashSet::new(),
+            window_visible: false,
             subscription_pending: false,
             frame_interval: transport::DEFAULT_FRAME_INTERVAL,
             frame_interval_sent: true,
@@ -908,7 +910,15 @@ impl SessionManager {
             }
         }
     }
-    pub fn set_visible(&mut self, ids: HashSet<u64>) -> anyhow::Result<()> {
+    pub fn set_subscription(
+        &mut self,
+        ids: HashSet<u64>,
+        window_visible: bool,
+    ) -> anyhow::Result<()> {
+        if self.window_visible != window_visible {
+            self.window_visible = window_visible;
+            self.subscription_pending = true;
+        }
         if self.visible != ids {
             for (id, session) in &self.sessions {
                 if !ids.contains(id) {
@@ -950,6 +960,7 @@ impl SessionManager {
             self.connection
                 .send(StreamRequest::connection(StreamCommand::Subscribe {
                     panes: self.visible.clone(),
+                    window_visible: self.window_visible,
                 }))?;
             self.subscription_pending = false;
             for (id, session) in &self.sessions {

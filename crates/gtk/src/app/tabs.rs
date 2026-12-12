@@ -449,7 +449,12 @@ impl Ui {
             .into_iter()
             .flat_map(|tab| tab.panes.keys().copied())
             .collect();
-        if let Err(error) = self.sessions.borrow_mut().set_visible(visible) {
+        let window_visible = self.window.is_mapped() && !self.window.is_suspended();
+        if let Err(error) = self
+            .sessions
+            .borrow_mut()
+            .set_visible(visible, window_visible)
+        {
             eprintln!("{error}");
         }
     }

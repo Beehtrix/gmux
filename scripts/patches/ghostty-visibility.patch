@@ -1,0 +1,57 @@
+Expose terminal visibility to the embedding application.
+
+Upstream base: 0fa3d577a5614150ff8e2c152de5fb9d5c6d2dec (vt-1.0.0)
+
+--- a/include/ghostty/vt/terminal.h
++++ b/include/ghostty/vt/terminal.h
+@@ -2683,6 +2683,7 @@
+    * Input type: GhosttyTerminalResizeWindowFn
+    */
+   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 48,
++  GHOSTTY_TERMINAL_OPT_VISIBLE = 49,
+   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
+ } GhosttyTerminalOption;
+
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -1629,12 +1629,14 @@
+     xt_checksum_extension = 46,
+     program_status = 47,
+     resize_window = 48,
++    visible = 49,
+
+     _,
+
+     /// Input type expected for setting the option.
+     pub fn InType(comptime self: Option) type {
+         return switch (self) {
++            .visible => ?*const bool,
+             .userdata => ?*const anyopaque,
+             .write_pty => ?Effects.WritePtyFn,
+             .bell => ?Effects.BellFn,
+@@ -1711,6 +1713,14 @@
+     value: option.InType(),
+ ) Result {
+     switch (option) {
++        .visible => {
++            const visible = (value orelse return .invalid_value).*;
++            const t = wrapper.terminal;
++            if (t.flags.visible != visible) {
++                t.flags.visible = visible;
++                if (t.modes.get(.report_visibility)) wrapper.stream.handler.sendVisibilityReport();
++            }
++        },
+         .userdata => wrapper.effects.userdata = @constCast(value),
+         .write_pty => wrapper.effects.write_pty = value,
+         .bell => wrapper.effects.bell = value,
+--- a/src/terminal/stream_terminal.zig
++++ b/src/terminal/stream_terminal.zig
+@@ -2016,7 +2016,7 @@
+         }
+     }
+
+-    fn sendVisibilityReport(self: *Handler) void {
++    pub fn sendVisibilityReport(self: *Handler) void {
+         const write_pty = self.effects.write_pty orelse return;
+
+         var buf: [device_status.max_visibility_report_encode_size + 1]u8 = undefined;

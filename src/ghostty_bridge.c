@@ -1026,6 +1026,10 @@ void gmux_engine_free(GmuxEngine *e) {
     links_scratch_free(&e->link_scratch);
     free(e);
 }
+void gmux_engine_set_visible(GmuxEngine *e, bool visible) {
+    ghostty_terminal_set(e->terminal, GHOSTTY_TERMINAL_OPT_VISIBLE, &visible);
+}
+
 static GmuxEngine *engine_new(GhosttyTerminal terminal, void *ud, GmuxEventFn cb) {
     GmuxEngine *e = calloc(1, sizeof(*e));
     if (!e) {
@@ -1037,7 +1041,9 @@ static GmuxEngine *engine_new(GhosttyTerminal terminal, void *ud, GmuxEventFn cb
     e->callback = cb;
     e->text_generation = 1;
     e->applied.cursor_style = UINT8_MAX;
-    if (ghostty_render_state_new(NULL, &e->render) ||
+    const bool visible = false;
+    if (ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_VISIBLE, &visible) ||
+        ghostty_render_state_new(NULL, &e->render) ||
         ghostty_render_state_row_iterator_new(NULL, &e->iterator) ||
         ghostty_render_state_row_cells_new(NULL, &e->cells) ||
         ghostty_render_state_image_iterator_new(NULL, &e->images) ||

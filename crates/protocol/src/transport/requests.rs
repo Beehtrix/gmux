@@ -180,6 +180,8 @@ pub enum StreamCommand {
         enabled: bool,
     },
     Subscribe {
+        #[serde(default)]
+        window_visible: bool,
         panes: HashSet<u64>,
     },
     GitSubscribe {

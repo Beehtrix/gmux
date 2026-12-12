@@ -78,10 +78,10 @@ port. Omitting the port uses `network::DEFAULT_PORT`, which is `7331`. Use
 `server:8400` or `[::1]:8400` to override it.
 
 TCP listening is opt-in. The connection begins with one newline-terminated JSON
-handshake. The current protocol version is 53.
+handshake. The current protocol version is 54.
 
 ```json
-{"version":53,"channel":"control","token":"shared-token","daemon":"expected-identity"}
+{"version":54,"channel":"control","token":"shared-token","daemon":"expected-identity"}
 ```
 
 Choose `control` or `stream` for `channel`. Omit `token` for a listener configured
@@ -205,7 +205,7 @@ when no daemon is running, so local execution can be disabled after a failed sta
 After a successful TCP stream handshake, send:
 
 ```json
-{"method":"attach","version":53,"daemon":"returned-identity"}
+{"method":"attach","version":54,"daemon":"returned-identity"}
 {"method":"subscribe","panes":[2]}
 {"method":"resize","pane":2,"cols":80,"rows":24}
 ```
@@ -218,6 +218,11 @@ focused view controls a pane's PTY size.
 That view receives `WindowResize` when a program requests a new grid size.
 If it can resize its window, it reports the resulting allocation with
 `resize`.
+
+A graphical client sends `"window_visible":true` with `subscribe` while its
+window is mapped and neither minimized nor suspended. Resend the subscription
+when that state changes. Omit the field for headless observers. A pane is
+potentially visible if any such window subscribes to it, regardless of focus.
 
 Use `input` with a byte array to write terminal input, or `key`, `mouse`, and
 `paste` for terminal-aware input. `focused` declares the connection's focus.
@@ -571,7 +576,7 @@ three RGB foreground bytes, three RGB background bytes, one flags byte, one
 decoration byte, and three RGB underline-color bytes. The complete UTF-8 text
 immediately follows, without zero padding or a terminator. Length zero represents
 an empty cell. Lengths above 260, malformed UTF-8, embedded NUL, truncated cells, and trailing
-cell data are rejected. This is stream protocol version 53. Clients must match
+cell data are rejected. This is stream protocol version 54. Clients must match
 the daemon's version.
 
 Flag bits 0-5 mean bold, italic, faint, blink, strike, and invisible.

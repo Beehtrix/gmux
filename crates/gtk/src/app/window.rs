@@ -293,6 +293,15 @@ impl Ui {
             frame_clock_handler: RefCell::new(None),
         });
         let weak = Rc::downgrade(&ui);
+        let visibility_changed = move |_: &adw::ApplicationWindow| {
+            if let Some(ui) = weak.upgrade() {
+                ui.subscribe_visible();
+            }
+        };
+        ui.window.connect_map(visibility_changed.clone());
+        ui.window.connect_unmap(visibility_changed.clone());
+        ui.window.connect_suspended_notify(visibility_changed);
+        let weak = Rc::downgrade(&ui);
         ui.window.connect_realize(move |window| {
             let Some(ui) = weak.upgrade() else {
                 return;
