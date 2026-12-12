@@ -1,5 +1,6 @@
 use super::*;
 use gmux_protocol::Cell;
+use gmux_protocol::transport::Notification;
 use gmux_protocol::transport::{PaneHeader, RECORD_PREFIX_BYTES, Record};
 use tokio::io::AsyncWriteExt;
 
@@ -8,7 +9,7 @@ fn record(sequence: u64, text: usize) -> Vec<u8> {
     Packet::Pane(gmux_protocol::transport::PaneUpdate {
         header: PaneHeader {
             scroll_serial: sequence,
-            notifications: vec!["x".repeat(text)],
+            notifications: vec![Notification::new("", "x".repeat(text))],
             ..Default::default()
         },
         cells: vec![],

@@ -30,7 +30,7 @@ fn packet(text: String) -> Vec<u8> {
     let mut bytes = Vec::new();
     Packet::Pane(gmux_protocol::transport::PaneUpdate {
         header: PaneHeader {
-            notifications: vec![text],
+            error: Some(text),
             ..Default::default()
         },
         cells: vec![],

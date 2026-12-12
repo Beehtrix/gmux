@@ -824,7 +824,7 @@ def check_holds(fixture, address, stack):
                 draining.read_record()
             exchange(b"\x1b]9;ALERT_DURING_IMAGE\x07")
             notice = draining.until(lambda h: h["event_type"] == "pane_notifications")
-            assert notice["pane"] == pane and notice["messages"] == ["ALERT_DURING_IMAGE"]
+            assert notice["pane"] == pane and notice["messages"] == [dict(title="", body="ALERT_DURING_IMAGE")]
             draining.send("resize", cols=16, rows=4, cw=8, ch=16)
             draining.until(lambda h: h.get("frame") and h["frame"]["cols"] == 16)
             exchange(b"\x1b[1;1HTEXT_IN_FLIGHT")
@@ -940,7 +940,7 @@ def check_cancellation(fixture, address, stack):
                     assert any(metadata["id"] == closing for metadata in header["metadata"]), header
                 return header["event_type"] == "pane_notifications" and header["pane"] == closing
 
-            assert viewer.until(final_alert)["messages"] == ["FINAL_IMAGE_ALERT"]
+            assert viewer.until(final_alert)["messages"] == [dict(title="", body="FINAL_IMAGE_ALERT")]
             while viewer.heartbeats == 0:
                 viewer.read_record()
             while viewer.staged is not None:

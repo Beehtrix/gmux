@@ -494,7 +494,7 @@ impl Frontend {
     pub(super) fn queue_notifications(
         &mut self,
         pane: u64,
-        messages: Vec<String>,
+        messages: Vec<Notification>,
     ) -> anyhow::Result<()> {
         if !messages.is_empty() {
             self.queue(Packet::PaneNotifications(transport::PaneNotifications {
@@ -2399,7 +2399,7 @@ mod tests {
         daemon.changed.insert(1);
         daemon.metadata_changed.insert(1);
         daemon.errors.insert(1, "pending error".into());
-        daemon.queue_notifications(1, ["paced-alert".to_string()]);
+        daemon.queue_notifications(1, [Notification::new("Job", "paced-alert")]);
         daemon.updates(false);
         let fast = Packet::read(&mut fast_peer)
             .unwrap()
@@ -2410,7 +2410,10 @@ mod tests {
         assert_eq!(fast.selection_serial, 0);
         assert!(fast.selection.is_none());
         assert_eq!(fast.error.as_deref(), Some("pending error"));
-        assert_eq!(fast.notifications, ["paced-alert"]);
+        assert_eq!(
+            fast.notifications,
+            [Notification::new("Job", "paced-alert")]
+        );
         assert!(daemon.changed.is_empty() && daemon.errors.is_empty());
         // Another broadcast may clear shared dirty state before the slow frame is due.
         daemon.updates(false);

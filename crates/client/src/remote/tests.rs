@@ -1,4 +1,5 @@
 use super::*;
+use gmux_protocol::transport::Notification;
 use std::{io::BufReader, os::unix::net::UnixStream};
 
 #[test]
@@ -82,7 +83,7 @@ fn heartbeat_acknowledgements_bypass_saturated_decode_admission() {
         let mut bytes = Vec::new();
         Packet::Pane(gmux_protocol::transport::PaneUpdate {
             header: gmux_protocol::transport::PaneHeader {
-                notifications: vec!["after heartbeats".into()],
+                notifications: vec![Notification::new("Job", "after heartbeats")],
                 ..Default::default()
             },
             cells: Vec::new(),
@@ -99,7 +100,7 @@ fn heartbeat_acknowledgements_bypass_saturated_decode_admission() {
     let packet = receiver.try_recv().unwrap().unwrap();
     assert_eq!(
         packet.as_pane().unwrap().header.notifications,
-        ["after heartbeats"]
+        [Notification::new("Job", "after heartbeats")]
     );
     assert_eq!(shared.available_permits(), 64 * 1024);
 }

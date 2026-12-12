@@ -115,6 +115,8 @@ enum Command {
     },
     /// Deliver a notification to clients viewing a pane.
     Notify {
+        #[arg(long, default_value = "")]
+        title: String,
         message: String,
         /// Pane ID; defaults to GMUX_PANE or the active pane when GTK is open.
         #[arg(long, env = "GMUX_PANE")]
@@ -403,9 +405,15 @@ fn main() -> anyhow::Result<()> {
                 start,
                 end,
             })?,
-            Command::Notify { message, pane } => {
-                serde_json::to_value(PaneRequest::Notify { message, pane })?
-            }
+            Command::Notify {
+                title,
+                message,
+                pane,
+            } => serde_json::to_value(PaneRequest::Notify {
+                title,
+                message,
+                pane,
+            })?,
             Command::Focus {
                 tab,
                 workspace,

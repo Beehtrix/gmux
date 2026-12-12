@@ -1118,7 +1118,10 @@ mod tests {
     fn notification(session: &mut TerminalSession, text: &str) -> bool {
         let update = session.poll();
         assert!(update.error.is_none(), "{:?}", update.error);
-        update.notifications.iter().any(|message| message == text)
+        update
+            .notifications
+            .iter()
+            .any(|message| message.body.as_ref() == text)
     }
 
     #[test]
@@ -1359,7 +1362,7 @@ mod tests {
             if update
                 .notifications
                 .iter()
-                .any(|message| message == "changed")
+                .any(|message| message.body.as_ref() == "changed")
             {
                 assert!(changed);
                 assert_eq!(session.directory(), subdir);

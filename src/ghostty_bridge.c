@@ -948,8 +948,8 @@ static void resize_window(GhosttyTerminal t, void *ud, const GhosttyTerminalResi
 static void notify(GhosttyTerminal t, void *ud, const GhosttyTerminalDesktopNotification *n) {
     (void)t;
     GmuxEngine *e = ud;
-    GhosttyString s = n->body.len ? n->body : n->title;
-    e->callback(e->userdata, 1, (const uint8_t *)s.ptr, s.len);
+    GmuxNotificationEvent event = {n->title.ptr, n->body.ptr, n->title.len, n->body.len};
+    e->callback(e->userdata, 1, (const uint8_t *)&event, sizeof(event));
 }
 static void progress_report(GhosttyTerminal t, void *ud, const GhosttyTerminalProgressReport *report) {
     (void)t;

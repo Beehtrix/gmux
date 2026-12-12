@@ -19,7 +19,7 @@ pub use requests::{
     StreamRequest,
 };
 
-pub const VERSION: u32 = 52;
+pub const VERSION: u32 = 53;
 /// A zero-length record acknowledges a connection heartbeat without a viewport.
 pub const HEARTBEAT_REPLY: &[u8; 4] = &[0; 4];
 pub const MAX_PASTE: usize = 4 * 1024 * 1024;
@@ -29,6 +29,7 @@ pub const IMAGE_CHUNK_BYTES: usize = 32 * 1024;
 pub const IMAGE_WINDOW: u64 = 8;
 pub const MAX_NOTIFICATIONS: usize = 64;
 pub const MAX_NOTIFICATION_BYTES: usize = 512 * 1024;
+
 /// Per-cell prefix: UTF-8 length, colors and rendition. Text follows the prefix.
 pub const CELL_PREFIX_BYTES: usize = 13;
 /// Maximum supplemental history rows in one viewport packet.
@@ -134,7 +135,7 @@ pub struct PaneHeader {
     /// Flags corresponding to `rows`; empty means every changed row is unwrapped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_flags: Vec<u8>,
-    pub notifications: Vec<String>,
+    pub notifications: Vec<Notification>,
     pub error: Option<String>,
     pub find: Option<crate::search::FindState>,
     pub selection: Option<crate::selection::Selection>,
@@ -193,21 +194,49 @@ impl ImageOffer {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Notification {
+    pub title: Box<str>,
+    pub body: Box<str>,
+}
+
+impl Notification {
+    pub fn new(title: impl Into<Box<str>>, body: impl Into<Box<str>>) -> Self {
+        Self {
+            title: title.into(),
+            body: body.into(),
+        }
+    }
+
+    pub fn text_bytes(&self) -> usize {
+        self.title.len() + self.body.len()
+    }
+}
+
+fn validate_notifications(messages: &[Notification]) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        messages.len() <= MAX_NOTIFICATIONS
+            && messages.iter().map(Notification::text_bytes).sum::<usize>()
+                <= MAX_NOTIFICATION_BYTES,
+        "Invalid pane notifications"
+    );
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PaneNotifications {
     pub pane: u64,
-    pub messages: Vec<String>,
+    pub messages: Vec<Notification>,
 }
 impl PaneNotifications {
     fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.pane != 0
-                && (1..=MAX_NOTIFICATIONS).contains(&self.messages.len())
-                && self.messages.iter().map(String::len).sum::<usize>() <= MAX_NOTIFICATION_BYTES,
+            self.pane != 0 && !self.messages.is_empty(),
             "Invalid pane notifications"
         );
-        Ok(())
+        validate_notifications(&self.messages)
     }
 }
 
@@ -481,6 +510,7 @@ impl Packet {
                 (&[][..], payload)
             }
             Self::Pane(update) => {
+                validate_notifications(&update.header.notifications)?;
                 if let Some(graphics) = &update.header.graphics {
                     graphics.payload_len()?;
                 }
@@ -725,12 +755,43 @@ mod tests {
                 }),
                 rows: vec![1],
                 row_flags: vec![1],
-                notifications: vec!["alert".into()],
+                notifications: vec![Notification::new("Build", "alert")],
                 ..PaneHeader::default()
             },
             cells: vec![cell, Cell::default()],
         })
     }
+    #[test]
+    fn standalone_notifications_fit_at_both_limits_and_charge_both_fields() {
+        let title = "\0".repeat(MAX_NOTIFICATION_BYTES / MAX_NOTIFICATIONS - 1);
+        let alerts = PaneNotifications {
+            pane: u64::MAX,
+            messages: vec![Notification::new(title, "\0"); MAX_NOTIFICATIONS],
+        };
+        let mut bytes = Vec::new();
+        Packet::PaneNotifications(alerts)
+            .encode_into(&mut bytes)
+            .unwrap();
+        let Packet::PaneNotifications(mut alerts) = Packet::read(&mut bytes.as_slice()).unwrap()
+        else {
+            panic!("Expected pane notifications");
+        };
+        assert_eq!(alerts.messages.len(), MAX_NOTIFICATIONS);
+        assert_eq!(
+            alerts
+                .messages
+                .iter()
+                .map(Notification::text_bytes)
+                .sum::<usize>(),
+            MAX_NOTIFICATION_BYTES
+        );
+        alerts.messages[0].body = "xx".into();
+        assert!(alerts.validate().is_err());
+        alerts.messages[0] = Notification::default();
+        alerts.messages.push(Notification::default());
+        assert!(alerts.validate().is_err());
+    }
+
     #[test]
     fn wire_cache_limits_reserve_encoded_bytes_and_reject_before_cells() {
         assert_eq!(cache_row_limit(1), 512);

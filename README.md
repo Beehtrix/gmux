@@ -106,7 +106,7 @@ gmux split --down
 gmux send 'cargo test' --enter
 gmux metadata
 gmux command-output
-gmux notify 'Tests finished'
+gmux notify --title 'Tests finished' 'All 32 tests passed'
 ```
 
 Use `gmux read --ansi` to save the visible screen with colors and text styles,

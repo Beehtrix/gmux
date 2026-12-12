@@ -250,6 +250,10 @@ bool gmux_engine_view_captured(const GmuxView *view);
 typedef void (*GmuxEventFn)(void *userdata, int kind, const uint8_t *data, size_t len);
 // Event kind 9. Zero keeps the current dimension.
 typedef struct { uint16_t cols, rows; } GmuxResizeEvent;
+typedef struct {
+    const uint8_t *title, *body;
+    size_t title_len, body_len;
+} GmuxNotificationEvent;
 // Event kind 7. Stable codes, independent of upstream enum representation.
 typedef struct {
     uint8_t state; // 0 idle, 1 working, 2 done, 3 blocked, 4 error, 5 clear

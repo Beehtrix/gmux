@@ -247,6 +247,7 @@ fn tcp_reply_identity_is_checked_after_the_authenticated_handshake() {
         ExecutionRequest::List,
         ExecutionRequest::Status,
         ExecutionRequest::Notify {
+            title: "Job".into(),
             pane: 7,
             message: "hello".into(),
         },

@@ -285,6 +285,12 @@ directly. See [remote daemons](remote-daemons.md) for authentication and setup.
 
 ## Notifications
 
+Use `gmux notify --title Build 'Tests passed'` or print
+`printf '\033]777;notify;Build;Tests passed\007'` in a pane. The desktop
+summary shows the tab name followed by the application title, with the
+message below. A single field, such as `gmux notify 'Tests passed'` or an
+OSC 9 message, appears below the tab name.
+
 The daemon tracks unread alerts with sequence numbers so a delayed acknowledgement
 cannot clear a newer alert. The frontend sends desktop notifications and
 suppresses them for the focused pane while its window is active.
@@ -293,9 +299,10 @@ The sidebar uses a corner dot on its activity icon for unread alerts, or a dot
 alone when there is no activity. Reading an alert removes the dot and leaves
 reported program state intact.
 
-While detached, the daemon queues up to 64 alerts per pane within a 512 KiB text
-budget. Queued alerts arrive on reconnect. Unread state and queued messages stay
-in memory and do not survive daemon restarts.
+While detached, the daemon queues the latest 64 alerts per pane within a
+512 KiB budget shared by titles and bodies. Queued alerts arrive on reconnect.
+Unread state and queued messages stay in memory and do not survive daemon
+restarts.
 
 ## Progress reports
 

@@ -112,6 +112,8 @@ pub enum ExecutionRequest<P = u64, T = u64> {
     },
     Notify {
         pane: P,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
         message: String,
     },
     Busy {
@@ -266,6 +268,8 @@ pub enum PaneRequest<P = u64> {
     },
     Notify {
         pane: Option<P>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
         message: String,
     },
 }
@@ -502,8 +506,13 @@ impl PaneRequest {
                 paste,
                 enter,
             },
-            Self::Notify { pane, message } => ExecutionRequest::Notify {
+            Self::Notify {
+                pane,
+                title,
+                message,
+            } => ExecutionRequest::Notify {
                 pane: resolve_pane(pane)?,
+                title,
                 message,
             },
         })

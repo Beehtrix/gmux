@@ -1,7 +1,7 @@
 use gmux_protocol::cells::{decoration, mouse_shape, underline};
 use gmux_protocol::{
     Cell, Frame,
-    transport::{CachedRows, Metadata, Packet, PaneHeader},
+    transport::{CachedRows, Metadata, Notification, Packet, PaneHeader},
 };
 use std::{mem::size_of, path::PathBuf};
 fn packet() -> Packet {
@@ -41,7 +41,7 @@ fn packet() -> Packet {
             }),
             rows: vec![1],
             row_flags: vec![1],
-            notifications: vec!["alert".into()],
+            notifications: vec![Notification::new("Job", "alert")],
             ..PaneHeader::default()
         },
         cells: vec![cell, Cell::default()],

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check unread alerts across reconnects and bounded CLI/OSC notification queues.
 
-Run GTK_A11Y=none dbus-run-session -- python3 scripts/notifications-smoke-test.py.
+Run python3 scripts/notifications-smoke-test.py.
 Uses private settings, sockets, and shells.
 """
 import json
@@ -20,6 +20,31 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from daemon_test_support import stop_daemon
+from wayland_test_support import ensure_wayland_session, wait_for as wait_desktop
+from gi.repository import Gio, GLib
+
+ensure_wayland_session()
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+alerts = []
+
+
+def capture(bus, sender, path, interface, method, params, invocation):
+    alerts.append(params.unpack()[2])
+    invocation.return_value(None)
+
+
+interface = Gio.DBusNodeInfo.new_for_xml("""
+<node><interface name="org.gtk.Notifications">
+  <method name="AddNotification">
+    <arg type="s"/><arg type="s"/><arg type="a{sv}"/>
+  </method>
+</interface></node>""")
+bus.register_object("/org/gtk/Notifications", interface.interfaces[0], capture)
+name = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                     "RequestName", GLib.Variant("(su)", ("org.gtk.Notifications", 4)),
+                     None, Gio.DBusCallFlags.NONE, 3000)
+assert name.unpack() == (1,)
+
 
 root = Path(__file__).resolve().parent.parent
 artifacts = root / "artifacts"
@@ -34,12 +59,12 @@ with tempfile.TemporaryDirectory(prefix="gmux-notifications-") as directory:
     config = temp / "config/gmux"
     config.mkdir(parents=True)
     (config / "clients/gtk").mkdir(parents=True, exist_ok=True)
-    (config / "clients/gtk/settings.json").write_text(json.dumps(dict(local_daemon_enabled=True, desktop_notifications=False)))
+    (config / "clients/gtk/settings.json").write_text(json.dumps(dict(local_daemon_enabled=True, desktop_notifications=True)))
     shell = temp / "shell"
     shell.write_text("#!/bin/sh\nexport PS1=''\nstty -echo\nexec /bin/bash --noprofile --norc -i\n")
     shell.chmod(0o700)
     env = dict(os.environ, XDG_CONFIG_HOME=str(temp / "config"), GMUX_SOCKET=str(temp / "socket"),
-               SHELL=str(shell), GTK_A11Y="none")
+               SHELL=str(shell), GTK_A11Y="none", GNOTIFICATION_BACKEND="gtk")
     app = None
     stream = None
     with (artifacts / "notifications-smoke.log").open("w") as log:
@@ -103,15 +128,23 @@ with tempfile.TemporaryDirectory(prefix="gmux-notifications-") as directory:
             with ThreadPoolExecutor(max_workers=24) as requests:
                 states = list(requests.map(lambda _: rpc("list"), range(48)))
                 assert all(len(state["tabs"]) == 2 for state in states), "Queued GUI requests must all receive replies"
-            send(background["pane"], "printf '\\033]9;UNREAD_OSC\\007'")
+            send(background["pane"], "printf '\\033]777;notify;Build;UNREAD_OSC\\007'")
             wait_for(lambda: tab(background["tab"])["unread"])
+            wait_desktop(lambda: alerts)
+            alert = alerts.pop()
+            assert alert["title"] == "Background — Build" and alert["body"] == "UNREAD_OSC", alert
+            assert alert["default-action"] == "app.focus-notification", alert
+            target = (rpc("_hello")["daemon"], background["pane"])
+            assert alert["default-action-target"] == target, alert
             daemon_pid = rpc("status")["pid"]
             detach()
             assert tab(background["tab"])["unread"]
             start()
             assert rpc("status")["pid"] == daemon_pid
             assert tab(background["tab"])["unread"], "An unread alert must survive window reopening"
-            rpc("focus", pane=background["pane"])
+            bus.call_sync("dev.gmux.Gmux", "/dev/gmux/Gmux", "org.gtk.Actions", "Activate",
+                          GLib.Variant("(sava{sv})", ("focus-notification", [GLib.Variant("(st)", target)], {})),
+                          None, Gio.DBusCallFlags.NONE, 3000)
             wait_for(lambda: rpc("_metadata", pane=background["pane"])["meta"]["unread_sequence"] == 0)
             assert not tab(background["tab"])["unread"]
             rpc("focus", pane=foreground["pane"])
@@ -119,7 +152,10 @@ with tempfile.TemporaryDirectory(prefix="gmux-notifications-") as directory:
             assert not tab(background["tab"])["unread"], "The GUI must acknowledge alerts in the daemon"
             start()
             assert not tab(background["tab"])["unread"]
+            rpc("notify", pane=foreground["pane"], title="Focused", message="Suppressed")
             rpc("notify", pane=background["pane"], message="DIRECT_ALERT")
+            wait_desktop(lambda: alerts)
+            assert [(a["title"], a["body"]) for a in alerts] == [("Background", "DIRECT_ALERT")], alerts
             wait_for(lambda: tab(background["tab"])["unread"])
             detach()
             start()
@@ -128,10 +164,10 @@ with tempfile.TemporaryDirectory(prefix="gmux-notifications-") as directory:
 
             queued = background["pane"]
             for index in range(100):
-                rpc("notify", pane=queued, message=f"cli-{index}")
+                rpc("notify", pane=queued, title=f"Job {index}", message=f"cli-{index}")
             attach_stream()
             header = packet(queued)
-            assert header["notifications"] == [f"cli-{i}" for i in range(36, 100)], header
+            assert header["notifications"] == [dict(title=f"Job {i}", body=f"cli-{i}") for i in range(36, 100)], header
             sequence = header["meta"]["unread_sequence"]
             rpc("notify", pane=queued, message="NEWER_ALERT")
             command("mark-read", pane=queued, through=sequence)
@@ -145,17 +181,18 @@ with tempfile.TemporaryDirectory(prefix="gmux-notifications-") as directory:
             wait_for(lambda: not rpc("status")["local_clients"])
 
             previous = newer
-            send(queued, "for i in $(seq 0 99); do printf '\\033]9;osc-%s\\007' \"$i\"; done")
+            send(queued, "for i in $(seq 0 99); do printf '\\033]777;notify;Build;osc-%s\\007' \"$i\"; done")
             wait_for(lambda: rpc("_metadata", pane=queued)["meta"]["unread_sequence"] >= previous + 100)
             attach_stream()
             header = packet(queued)
-            assert header["notifications"] == [f"osc-{i}" for i in range(36, 100)], header
+            assert header["notifications"] == [dict(title="Build", body=f"osc-{i}") for i in range(36, 100)], header
             stream.close()
             stream = None
             wait_for(lambda: not rpc("status")["local_clients"])
             start()
             assert tab(background["tab"])["unread"], "Unread state must survive delivery of queued alerts"
-            print("PASS: unread OSC/CLI alerts survive reconnect, GUI reads clear daemon flags, stale acknowledgements preserve newer alerts, both queues retain the latest 64 messages, and queued GUI requests drain without a polling timer")
+            print("PASS: desktop titles, bodies, focus suppression, click routing, "
+                  "unread acknowledgements and bounded OSC/CLI replay")
         finally:
             if stream:
                 stream.close()
