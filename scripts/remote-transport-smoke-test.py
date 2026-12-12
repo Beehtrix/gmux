@@ -41,6 +41,13 @@ with AppFixture(prefix='gmux-direct-transport-') as fixture:
             stream.output('')
             stream.send('paste', text="printf 'DIRECT_OWNER_OK\\n'", enter=True)
             stream.output('DIRECT_OWNER_OK')
+            stream.send('paste', text="printf '\\033]777;notify;Agent;Done; ready\\007'", enter=True)
+            alert = stream.until(lambda h: h.get('notifications'))
+            assert alert['notifications'] == [dict(title='Agent', body='Done; ready')], alert
+            peer.sendall((json.dumps(dict(method='notify', pane=pane, title='Build', message='Passed'))+'\n').encode())
+            assert json.loads(reader.readline())['ok']
+            alert = stream.until(lambda h: h.get('notifications'))
+            assert alert['notifications'] == [dict(title='Build', body='Passed')], alert
             stream.close()
             reader.close()
             peer.close()

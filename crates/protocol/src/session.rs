@@ -30,5 +30,5 @@ pub struct SessionUpdate {
     pub window_resize: Option<(u16, u16)>,
     pub unread: Option<bool>,
     pub error: Option<String>,
-    pub notifications: Vec<String>,
+    pub notifications: Vec<crate::transport::Notification>,
 }

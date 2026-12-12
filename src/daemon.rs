@@ -44,23 +44,29 @@ pub use event_loop::run;
 use frontend::Frontend;
 use mutation::{Completion, Effects, Mutation, PendingEffects, Progress};
 
-use gmux_protocol::transport::{MAX_NOTIFICATION_BYTES, MAX_NOTIFICATIONS};
+use gmux_protocol::transport::{MAX_NOTIFICATION_BYTES, MAX_NOTIFICATIONS, Notification};
 
 #[derive(Default)]
 struct NotificationQueue {
-    messages: VecDeque<String>,
+    messages: VecDeque<Notification>,
     bytes: usize,
 }
 impl NotificationQueue {
-    fn push(&mut self, mut message: String) {
-        message.truncate(message.floor_char_boundary(MAX_NOTIFICATION_BYTES));
+    fn push(&mut self, mut message: Notification) {
+        let mut remaining = MAX_NOTIFICATION_BYTES;
+        for field in [&mut message.title, &mut message.body] {
+            if field.len() > remaining {
+                *field = field[..field.floor_char_boundary(remaining)].into();
+            }
+            remaining -= field.len();
+        }
         // Leave room for JSON escaping alongside a full viewport and Find data.
         while self.messages.len() >= MAX_NOTIFICATIONS
-            || self.bytes + message.len() > MAX_NOTIFICATION_BYTES
+            || self.bytes + message.text_bytes() > MAX_NOTIFICATION_BYTES
         {
-            self.bytes -= self.messages.pop_front().unwrap().len();
+            self.bytes -= self.messages.pop_front().unwrap().text_bytes();
         }
-        self.bytes += message.len();
+        self.bytes += message.text_bytes();
         self.messages.push_back(message);
     }
 }
@@ -302,7 +308,7 @@ impl Daemon {
             ],
         }
     }
-    fn queue_notifications(&mut self, id: u64, messages: impl IntoIterator<Item = String>) {
+    fn queue_notifications(&mut self, id: u64, messages: impl IntoIterator<Item = Notification>) {
         let pending = self.notifications.entry(id).or_default();
         for message in messages {
             pending.push(message);
@@ -505,27 +511,30 @@ mod tests {
     fn notification_queues_keep_recent_messages_within_count_and_byte_limits() {
         let mut queue = NotificationQueue::default();
         for index in 0..100 {
-            queue.push(format!("alert-{index}"));
+            queue.push(Notification::new("", format!("alert-{index}")));
         }
         assert_eq!(queue.messages.len(), MAX_NOTIFICATIONS);
-        assert_eq!(queue.messages.front().unwrap(), "alert-36");
-        assert_eq!(queue.messages.back().unwrap(), "alert-99");
+        assert_eq!(queue.messages.front().unwrap().body.as_ref(), "alert-36");
+        assert_eq!(queue.messages.back().unwrap().body.as_ref(), "alert-99");
 
         let unicode = "a".to_owned() + &"é".repeat(MAX_NOTIFICATION_BYTES);
-        queue.push(unicode.clone());
+        queue.push(Notification::new("OK", unicode.clone()));
         assert_eq!(queue.messages.len(), 1);
         assert_eq!(queue.bytes, MAX_NOTIFICATION_BYTES - 1);
-        assert_eq!(queue.messages[0], unicode[..MAX_NOTIFICATION_BYTES - 1]);
-        queue.push("latest".into());
+        assert_eq!(
+            queue.messages[0],
+            Notification::new("OK", &unicode[..MAX_NOTIFICATION_BYTES - 3])
+        );
+        queue.push(Notification::new("latest", ""));
         assert_eq!(queue.messages.len(), 1);
         assert_eq!(queue.bytes, "latest".len());
-        assert_eq!(queue.messages[0], "latest");
+        assert_eq!(queue.messages[0], Notification::new("latest", ""));
     }
 
     #[test]
     fn escaped_alerts_fit_alongside_a_maximum_viewport_and_find_highlights() {
         let mut queue = NotificationQueue::default();
-        queue.push("\x01".repeat(MAX_NOTIFICATION_BYTES));
+        queue.push(Notification::new("", "\x01".repeat(MAX_NOTIFICATION_BYTES)));
         let packet = Packet::Pane(gmux_protocol::transport::PaneUpdate {
             header: PaneHeader {
                 meta: Metadata {

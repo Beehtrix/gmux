@@ -2,7 +2,7 @@ use super::*;
 use crate::remote::tests::{layout, request, wire};
 use crate::remote::*;
 use gmux_protocol::cells::{decoration, underline};
-use gmux_protocol::transport::PaneHeader;
+use gmux_protocol::transport::{Notification, PaneHeader};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
@@ -771,7 +771,7 @@ fn streamed_oversized_packet_disconnects_after_applying_earlier_packets() {
     let mut packet = Packet::Pane(gmux_protocol::transport::PaneUpdate {
         header: PaneHeader {
             meta,
-            notifications: vec!["earlier notification".into()],
+            notifications: vec![Notification::new("Job", "earlier notification")],
             ..PaneHeader::default()
         },
         cells: vec![],
@@ -812,7 +812,10 @@ fn streamed_oversized_packet_disconnects_after_applying_earlier_packets() {
         session.borrow().viewport.meta.title,
         "before oversized packet"
     );
-    assert_eq!(notifications, ["earlier notification"]);
+    assert_eq!(
+        notifications,
+        [Notification::new("Job", "earlier notification")]
+    );
 }
 
 #[test]
@@ -1032,7 +1035,7 @@ fn idle_and_metadata_updates_do_not_repaint_or_change_cells() {
         .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
             header: PaneHeader {
                 meta,
-                notifications: vec!["ready".into()],
+                notifications: vec![Notification::new("Job", "ready")],
                 ..PaneHeader::default()
             },
             cells: vec![],
@@ -1043,7 +1046,7 @@ fn idle_and_metadata_updates_do_not_repaint_or_change_cells() {
     let update = &updates[&1];
     assert!(!update.changed);
     assert!(update.directory_changed);
-    assert_eq!(update.notifications, ["ready"]);
+    assert_eq!(update.notifications, [Notification::new("Job", "ready")]);
     let session = session.borrow();
     assert_eq!(session.title(), "worker");
     assert_eq!(session.directory(), Path::new("/tmp/project"));
@@ -1127,8 +1130,8 @@ fn unattached_notifications_arrive_in_order_without_empty_metadata_updates() {
     let (mut manager, sender, session) = manager();
     for (notifications, exited) in [
         (vec![], false),
-        (vec!["first"], false),
-        (vec!["second"], true),
+        (vec![Notification::new("Job", "first")], false),
+        (vec![Notification::new("Job", "second")], true),
     ] {
         let mut meta = session.borrow().viewport.meta.clone();
         meta.id = 2;
@@ -1138,7 +1141,7 @@ fn unattached_notifications_arrive_in_order_without_empty_metadata_updates() {
             .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
                 header: PaneHeader {
                     meta,
-                    notifications: notifications.into_iter().map(str::to_owned).collect(),
+                    notifications,
                     ..PaneHeader::default()
                 },
                 cells: vec![],
@@ -1150,7 +1153,13 @@ fn unattached_notifications_arrive_in_order_without_empty_metadata_updates() {
     }
     let updates = manager.poll();
     assert_eq!(updates.len(), 1);
-    assert_eq!(updates[&2].notifications, ["first", "second"]);
+    assert_eq!(
+        updates[&2].notifications,
+        [
+            Notification::new("Job", "first"),
+            Notification::new("Job", "second")
+        ]
+    );
     assert!(updates[&2].exited);
     assert!(!manager.sessions.contains_key(&2));
     assert!(!manager.metadata.contains_key(&2));

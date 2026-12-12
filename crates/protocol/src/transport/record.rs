@@ -29,7 +29,9 @@ impl RecordKind {
             Self::WindowResize | Self::ImageOffer | Self::ImageDiscard => 256,
             Self::Pane | Self::Execution | Self::Git => MAX_HEADER_BYTES,
             Self::ImageStart => 256 * 1024,
-            Self::PaneNotifications => 6 * super::MAX_NOTIFICATION_BYTES + 1024,
+            Self::PaneNotifications => {
+                6 * super::MAX_NOTIFICATION_BYTES + 32 * super::MAX_NOTIFICATIONS + 64
+            }
             Self::ImageChunk => 0,
         }
     }
@@ -202,6 +204,7 @@ impl Record {
         let packet = match self.kind {
             RecordKind::Pane => {
                 let header = PaneHeader::deserialize(&mut de)?;
+                super::validate_notifications(&header.notifications)?;
                 if let Some(graphics) = &header.graphics {
                     graphics.payload_len()?;
                 }
@@ -386,7 +389,7 @@ mod tests {
             );
         }
         let mut value = serde_json::to_value(PaneHeader::default()).unwrap();
-        value["notifications"] = serde_json::json!(vec![""; 1000]);
+        value["hyperlinks"] = serde_json::json!({"targets": vec![""; 1000], "spans": []});
         let header = serde_json::to_vec(&value).unwrap();
         // Enough credit for input bytes, but not for Vec<String> expansion.
         let bytes = wire(&header, RecordKind::Pane, 0, 0, 4096 + 4 * header.len());
@@ -501,7 +504,10 @@ mod tests {
         for count in [0, 1, 4, 5, 127, 128, 129, 1025] {
             let packet = Packet::Pane(PaneUpdate {
                 header: PaneHeader {
-                    notifications: vec![String::new(); count],
+                    notifications: vec![
+                        super::super::Notification::default();
+                        count.min(super::super::MAX_NOTIFICATIONS)
+                    ],
                     find: Some(crate::search::FindState {
                         highlights: vec![(1, 2, 0); count],
                         ..Default::default()
@@ -534,7 +540,10 @@ mod benchmark {
             ("strings", String::new(), 20000, 100),
         ] {
             let header = PaneHeader {
-                notifications: vec![text; count],
+                hyperlinks: Some(crate::hyperlinks::Hyperlinks {
+                    targets: vec![text; count],
+                    spans: vec![],
+                }),
                 ..Default::default()
             };
             let bytes = serde_json::to_vec(&header).unwrap();

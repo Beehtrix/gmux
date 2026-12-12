@@ -109,6 +109,8 @@ enum Command {
     },
     /// Deliver a notification to clients viewing a pane.
     Notify {
+        #[arg(long, default_value = "")]
+        title: String,
         message: String,
         /// Pane ID; defaults to GMUX_PANE or the only pane locally.
         #[arg(long, env = "GMUX_PANE")]
@@ -404,9 +406,15 @@ fn run() -> anyhow::Result<()> {
             start,
             end,
         })?,
-        Command::Notify { message, pane } => {
-            serde_json::to_value(PaneRequest::Notify { pane, message })?
-        }
+        Command::Notify {
+            title,
+            message,
+            pane,
+        } => serde_json::to_value(PaneRequest::Notify {
+            pane,
+            title,
+            message,
+        })?,
         Command::Stop => serde_json::to_value(PublicRequest::<u64>::Stop)?,
         Command::Rpc { request } => serde_json::from_str(&request)?,
         Command::Connection { command } => match command {

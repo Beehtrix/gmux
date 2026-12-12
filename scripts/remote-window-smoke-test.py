@@ -609,7 +609,7 @@ with (artifacts / "remote-window-smoke.log").open("w") as log, \
     with scenario("notifications distinguish identical pane IDs on different hosts"):
         a.rpc("focus", connection="other", pane=own[2]["pane"])
         before = references()
-        b.rpc("notify", pane=own[1]["pane"], message="Remote origin alert")
+        b.rpc("notify", pane=own[1]["pane"], title="Job", message="Remote origin alert")
         wait_for(lambda: tab(identities[1], own[1]["tab"])["unread"])
         assert references() == before, "Notifications must not reorder tabs"
         assert not tab(identities[0], own[0]["tab"])["unread"]
@@ -617,7 +617,7 @@ with (artifacts / "remote-window-smoke.log").open("w") as log, \
         a.rpc("focus", connection="server", pane=own[1]["pane"])
         wait_for(lambda: not b.rpc("list")["tabs"][-1]["unread"])
         assert references() == before, "Reading notifications must not reorder tabs"
-        command(a, "notify", "GUI_ACTIVE_REMOTE", env={key:value for key,value in a.env.items() if key != "GMUX_PANE"})
+        command(a, "notify", "--title", "Job", "GUI_ACTIVE_REMOTE", env={key:value for key,value in a.env.items() if key != "GMUX_PANE"})
         assert not tab(identities[0], own[0]["tab"])["unread"]
 
     with scenario("explicit local IDs still target local execution while a remote pane is selected"):

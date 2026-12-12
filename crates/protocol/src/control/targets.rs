@@ -58,8 +58,13 @@ impl<P, T> ExecutionRequest<P, T> {
                 paste,
                 enter,
             },
-            Self::Notify { pane, message } => ExecutionRequest::Notify {
+            Self::Notify {
+                pane,
+                title,
+                message,
+            } => ExecutionRequest::Notify {
                 pane: map_pane(pane)?,
+                title,
                 message,
             },
             Self::Busy { panes } => ExecutionRequest::Busy {
@@ -217,8 +222,13 @@ impl<P> PaneRequest<P> {
                 paste,
                 enter,
             },
-            Self::Notify { pane, message } => PaneRequest::Notify {
+            Self::Notify {
+                pane,
+                title,
+                message,
+            } => PaneRequest::Notify {
                 pane: pane.map(&mut *map_pane).transpose()?,
+                title,
                 message,
             },
         })

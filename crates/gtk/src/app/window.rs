@@ -937,6 +937,7 @@ impl Ui {
             return;
         }
         if let Request::Public(PublicRequest::Pane(gmux_protocol::control::PaneRequest::Notify {
+            title,
             pane,
             message,
         })) = request
@@ -954,6 +955,7 @@ impl Ui {
             };
             ui.request_reply(
                 PaneRequest::Notify {
+                    title,
                     pane: Some(pane.id),
                     message,
                 },

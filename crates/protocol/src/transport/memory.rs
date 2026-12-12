@@ -1,5 +1,5 @@
 //! Retained packet storage, independent of JSON encoding and string lengths.
-use super::{Metadata, Packet};
+use super::{Metadata, Notification, Packet};
 use crate::{
     control::CommandReply,
     model::{ExecutionSnapshot, ExecutionTab, PaneTree},
@@ -29,11 +29,11 @@ impl Packet {
             }
             Self::PaneNotifications(notifications) => {
                 return size_of::<Self>()
-                    + notifications.messages.capacity() * size_of::<String>()
+                    + notifications.messages.capacity() * size_of::<Notification>()
                     + notifications
                         .messages
                         .iter()
-                        .map(String::capacity)
+                        .map(Notification::text_bytes)
                         .sum::<usize>();
             }
             Self::ImageStart(start) => {
@@ -70,11 +70,11 @@ impl Packet {
                 .cache
                 .as_ref()
                 .map_or(0, |cache| cache.row_flags.capacity())
-            + header.notifications.capacity() * size_of::<String>()
+            + header.notifications.capacity() * size_of::<Notification>()
             + header
                 .notifications
                 .iter()
-                .map(String::capacity)
+                .map(Notification::text_bytes)
                 .sum::<usize>()
             + header.error.as_ref().map_or(0, String::capacity)
             + header.find.as_ref().map_or(0, |find| {

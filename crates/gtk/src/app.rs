@@ -16,6 +16,7 @@ use crate::{
 };
 use adw::prelude::*;
 use gmux_client::connections::ConfigurationRequest;
+use gmux_protocol::transport::Notification;
 use gtk::{gdk, gio, glib, pango};
 use serde_json::{Value, json};
 use std::{
@@ -562,6 +563,41 @@ pub fn run(
     Ok(())
 }
 
+fn notification_text(tab: &str, message: &Notification) -> (String, String) {
+    fn plain(text: &str) -> String {
+        text.replace(
+            |c: char| {
+                c.is_control()
+                    || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'
+                        | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            },
+            " ",
+        )
+    }
+    let tab = plain(tab);
+    let title = plain(&message.title);
+    let body = plain(&message.body);
+    if title.trim().is_empty() {
+        (tab, body)
+    } else if body.trim().is_empty() {
+        (tab, title)
+    } else {
+        (format!("{tab} — {title}"), body)
+    }
+}
+
+#[test]
+fn desktop_notifications_keep_the_tab_and_show_single_fields_once() {
+    let text =
+        |title: &str, body: &str| notification_text("Server", &Notification::new(title, body));
+    assert_eq!(text("", "Done"), ("Server".into(), "Done".into()));
+    assert_eq!(text("Done", ""), ("Server".into(), "Done".into()));
+    assert_eq!(
+        text("Build\u{202e}A", "x\0y\n<b>done</b>"),
+        ("Server — Build A".into(), "x y <b>done</b>".into())
+    );
+}
+
 fn show_startup_error(app: &adw::Application, error: &anyhow::Error) {
     // The daemon check can fail before window setup applies the saved appearance.
     if app.windows().is_empty()
@@ -655,7 +691,7 @@ impl Ui {
     pub(super) fn message(&self, message: &str) {
         self.toast.add_toast(adw::Toast::new(message));
     }
-    pub(super) fn notify(&self, tab: Option<TabRef>, pane: PaneRef, message: String) {
+    pub(super) fn notify(&self, tab: Option<TabRef>, pane: PaneRef, message: Notification) {
         let reference = pane;
         if self.owner.upgrade().is_some_and(|owner| {
             owner.windows.borrow().iter().any(|ui| {
@@ -679,8 +715,9 @@ impl Ui {
         if !self.settings.borrow().desktop_notifications {
             return;
         }
-        let notification = gio::Notification::new(&name);
-        notification.set_body(Some(&message));
+        let (summary, body) = notification_text(&name, &message);
+        let notification = gio::Notification::new(&summary);
+        notification.set_body(Some(&body));
         notification.set_default_action_and_target_value(
             "app.focus-notification",
             Some(&(reference.daemon.to_string(), reference.id).to_variant()),

@@ -547,8 +547,12 @@ impl Daemon {
                     Acknowledgement { ok: true },
                 )))
             }
-            ExecutionRequest::Notify { pane: id, message } => {
-                self.queue_notifications(id, [message]);
+            ExecutionRequest::Notify {
+                pane: id,
+                title,
+                message,
+            } => {
+                self.queue_notifications(id, [Notification::new(title, message)]);
                 Ok(ControlValue::Execution(ExecutionReply::Done(
                     Acknowledgement { ok: true },
                 )))

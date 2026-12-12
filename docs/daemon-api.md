@@ -78,10 +78,10 @@ port. Omitting the port uses `network::DEFAULT_PORT`, which is `7331`. Use
 `server:8400` or `[::1]:8400` to override it.
 
 TCP listening is opt-in. The connection begins with one newline-terminated JSON
-handshake. The current protocol version is 52.
+handshake. The current protocol version is 53.
 
 ```json
-{"version":52,"channel":"control","token":"shared-token","daemon":"expected-identity"}
+{"version":53,"channel":"control","token":"shared-token","daemon":"expected-identity"}
 ```
 
 Choose `control` or `stream` for `channel`. Omit `token` for a listener configured
@@ -132,7 +132,8 @@ Local and TCP control connections support these methods:
 - `links` returns `frame` and `hyperlinks` for the daemon's default viewport.
   `gmux links --pane ID` prints the same JSON. This inspection does not select
   a frontend's scrolled view; use its stream snapshot or `gmux-gtk links` for that.
-- `notify` delivers `message` to clients viewing `pane` and records an unread alert.
+- `notify` delivers `message` with an optional `title` to clients viewing `pane`
+  and records an unread alert.
 - `stop` checkpoints history, stops the addressed daemon, and terminates all of
   its terminal processes. `quit` belongs to the GTK app API.
 
@@ -204,7 +205,7 @@ when no daemon is running, so local execution can be disabled after a failed sta
 After a successful TCP stream handshake, send:
 
 ```json
-{"method":"attach","version":52,"daemon":"returned-identity"}
+{"method":"attach","version":53,"daemon":"returned-identity"}
 {"method":"subscribe","panes":[2]}
 {"method":"resize","pane":2,"cols":80,"rows":24}
 ```
@@ -332,6 +333,11 @@ prefix is followed by UTF-8 JSON and binary cell, image, or clipboard bytes.
 | `9` image offer | `ImageOffer` | `id` and decode allowance in `bytes` | None |
 | `10` pane notifications | `PaneNotifications` | `pane` and `messages` | None |
 | `11` discard staged images | `ImageDiscard` | Image offer `id` | None |
+
+Pane updates (`notifications`) and standalone alerts (`messages`) carry arrays
+of objects such as `{"title":"Build","body":"Tests passed"}`. Missing text is
+an empty string. Each array holds at most 64 alerts and 512 KiB of combined
+UTF-8 text. Treat both fields as untrusted plain text.
 
 `transport::Packet` is an enum of these payloads. Readers select the concrete JSON
 schema from the record kind before decoding. Unknown kinds, fields from another
@@ -565,7 +571,7 @@ three RGB foreground bytes, three RGB background bytes, one flags byte, one
 decoration byte, and three RGB underline-color bytes. The complete UTF-8 text
 immediately follows, without zero padding or a terminator. Length zero represents
 an empty cell. Lengths above 260, malformed UTF-8, embedded NUL, truncated cells, and trailing
-cell data are rejected. This is stream protocol version 52. Clients must match
+cell data are rejected. This is stream protocol version 53. Clients must match
 the daemon's version.
 
 Flag bits 0-5 mean bold, italic, faint, blink, strike, and invisible.

@@ -4,7 +4,7 @@ use gmux_protocol::{
     model::CursorStyle,
     selection::{Selection, Shape},
     theme::Theme,
-    transport::{KeyAction, KeyLayout, SelectionAdjustment, SelectionMode},
+    transport::{KeyAction, KeyLayout, Notification, SelectionAdjustment, SelectionMode},
 };
 use std::{
     ffi::{CString, c_void},
@@ -83,7 +83,7 @@ const _: () = assert!(GMUX_MAX_GRID_CELLS as usize == gmux_protocol::viewport::M
 #[derive(Default)]
 struct Events {
     replies: Vec<u8>,
-    notifications: Vec<String>,
+    notifications: Vec<Notification>,
     title_changed: bool,
     directory_changed: bool,
     progress: crate::progress::RetainedProgress,
@@ -246,9 +246,20 @@ unsafe extern "C" fn event(ud: *mut c_void, kind: i32, data: *const u8, len: usi
     };
     match kind {
         0 => events.replies.extend_from_slice(bytes()),
-        1 => events
-            .notifications
-            .push(String::from_utf8_lossy(bytes()).into_owned()),
+        1 if len == std::mem::size_of::<GmuxNotificationEvent>() => {
+            let n = unsafe { &*data.cast::<GmuxNotificationEvent>() };
+            let field = |ptr, len| {
+                if len == 0 {
+                    return Box::<str>::default();
+                }
+                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                String::from_utf8_lossy(bytes).into()
+            };
+            events.notifications.push(Notification::new(
+                field(n.title, n.title_len),
+                field(n.body, n.body_len),
+            ));
+        }
         2 => events.title_changed = true,
         3 => events.directory_changed = true,
         4 if len == 2 => {
@@ -1492,7 +1503,7 @@ impl Engine {
         // terminal output remain available to the PTY update loop.
         Ok(Some(self.events.replies.split_off(start)))
     }
-    pub fn take_events(&mut self) -> (Vec<u8>, Vec<String>) {
+    pub fn take_events(&mut self) -> (Vec<u8>, Vec<Notification>) {
         (
             std::mem::take(&mut self.events.replies),
             std::mem::take(&mut self.events.notifications),
@@ -3726,7 +3737,15 @@ mod tests {
         let mut e = Engine::new().unwrap();
         e.write(b"\x1b]2;project\x07\x1b]777;notify;Agent;Ready\x07");
         assert_eq!(e.metadata(false), "project");
-        assert_eq!(e.take_events().1, vec!["Ready"]);
+        e.write(b"\x1b]777;notify;Title only;\x07\x1b]9;Body only\x07");
+        assert_eq!(
+            e.take_events().1,
+            [
+                Notification::new("Agent", "Ready"),
+                Notification::new("Title only", ""),
+                Notification::new("", "Body only"),
+            ]
+        );
         e.write(&[0xc3]);
         e.write(&[0xa9]);
         assert!(e.text().unwrap().contains('é'));

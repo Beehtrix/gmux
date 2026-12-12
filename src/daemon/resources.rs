@@ -900,7 +900,7 @@ mod tests {
                     id: 2,
                     ..Default::default()
                 },
-                notifications: vec!["full record".repeat(8192)],
+                notifications: vec![transport::Notification::new("", "full record".repeat(8192))],
                 ..Default::default()
             },
             cells: vec![],
@@ -941,7 +941,10 @@ mod tests {
         output
             .queue(Packet::PaneNotifications(transport::PaneNotifications {
                 pane: 1,
-                messages: vec!["image and notification".into()],
+                messages: vec![transport::Notification::new(
+                    "Image",
+                    "image and notification",
+                )],
             }))
             .unwrap();
         output.start_images(1, test_images()).unwrap();
@@ -952,7 +955,13 @@ mod tests {
             panic!("Expected pane notification before the image offer");
         };
         assert_eq!(notice.pane, 1);
-        assert_eq!(notice.messages, ["image and notification"]);
+        assert_eq!(
+            notice.messages,
+            [transport::Notification::new(
+                "Image",
+                "image and notification"
+            )]
+        );
         assert!(matches!(
             Packet::read(&mut reader).unwrap(),
             Packet::ImageOffer(_)
