@@ -596,15 +596,20 @@ impl Connections {
     pub fn is_attached(&self, id: PaneRef) -> bool {
         self.attached.contains(&id)
     }
-    pub fn set_visible(&mut self, references: HashSet<PaneRef>) -> anyhow::Result<()> {
+    pub fn set_visible(
+        &mut self,
+        references: HashSet<PaneRef>,
+        window_visible: bool,
+    ) -> anyhow::Result<()> {
         for (&daemon, o) in &mut self.origins {
             if let Some(m) = o.link.manager_mut() {
-                let result = m.set_visible(
+                let result = m.set_subscription(
                     references
                         .iter()
                         .filter(|r| r.daemon == daemon)
                         .map(|r| r.id)
                         .collect(),
+                    window_visible,
                 );
                 if Some(daemon) == self.local {
                     result?;

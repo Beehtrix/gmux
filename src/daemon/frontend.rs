@@ -334,6 +334,7 @@ pub(super) struct Frontend {
     pub(super) binary_deadline: Option<Instant>,
     pub(super) state_revision: Option<u64>,
     pub(super) focused: bool,
+    window_visible: bool,
     frame_interval: Duration,
     next_frame: Instant,
     frame_panes: VecDeque<u64>,
@@ -480,6 +481,7 @@ impl Frontend {
             binary_deadline: None,
             state_revision: None,
             focused: false,
+            window_visible: false,
             frame_interval: transport::DEFAULT_FRAME_INTERVAL,
             next_frame: Instant::now(),
             frame_panes: VecDeque::new(),
@@ -722,27 +724,45 @@ fn trim_screen_caches(current: &mut Frontend, others: &mut HashMap<u64, Frontend
     }
 }
 
-fn size_owner<'a>(
+#[derive(Default)]
+struct PaneViewers<'a> {
+    visible: bool,
+    size_owner: Option<(u64, &'a Frontend)>,
+}
+
+fn pane_viewers<'a>(
     pane: u64,
     frontends: impl Iterator<Item = (u64, &'a Frontend)>,
-) -> Option<(u64, &'a Frontend)> {
-    frontends
-        .filter(|(_, frontend)| {
-            frontend.attached
-                && frontend
-                    .panes
-                    .get(&pane)
-                    .is_some_and(|pane| pane.visible && pane.size.is_some())
-        })
+) -> PaneViewers<'a> {
+    let mut viewers = PaneViewers::default();
+    for (id, frontend) in frontends {
+        let Some(view) = frontend
+            .panes
+            .get(&pane)
+            .filter(|v| frontend.attached && v.visible)
+        else {
+            continue;
+        };
+        viewers.visible |= frontend.window_visible;
         // Without a focused subscriber, keep a stable owner to avoid contention.
-        .min_by_key(|(id, frontend)| (!frontend.focused, *id))
+        if view.size.is_some()
+            && viewers.size_owner.is_none_or(|(other_id, other)| {
+                (!frontend.focused, id) < (!other.focused, other_id)
+            })
+        {
+            viewers.size_owner = Some((id, frontend));
+        }
+    }
+    viewers
 }
 #[cfg(test)]
 fn requested_size<'a>(
     pane: u64,
     frontends: impl Iterator<Item = (u64, &'a Frontend)>,
 ) -> Option<TerminalSize> {
-    size_owner(pane, frontends).map(|(_, frontend)| frontend.panes[&pane].size.unwrap())
+    pane_viewers(pane, frontends)
+        .size_owner
+        .map(|(_, frontend)| frontend.panes[&pane].size.unwrap())
 }
 
 impl Daemon {
@@ -795,24 +815,24 @@ impl Daemon {
                 eprintln!("Detaching frontend: {error}");
                 self.frontends.remove(&recipient);
                 self.git_dirty = true;
-                self.resize_sessions(None);
+                self.sync_views(None);
                 break;
             }
         }
     }
-    pub(super) fn resize_sessions(&mut self, current: Option<(u64, &Frontend)>) {
+    pub(super) fn sync_views(&mut self, current: Option<(u64, &Frontend)>) {
         let panes: Vec<_> = self.sessions.keys().copied().collect();
         for pane in panes {
-            self.resize_session(pane, current);
+            self.sync_view(pane, current);
         }
     }
 
     pub(super) fn request_window_resize(&mut self, pane: u64, cols: u16, rows: u16) {
-        let owner = size_owner(
+        let viewers = pane_viewers(
             pane,
             self.frontends.iter().map(|(&id, frontend)| (id, frontend)),
         );
-        if let Some((id, _)) = owner {
+        if let Some((id, _)) = viewers.size_owner {
             let frontend = self.frontends.get_mut(&id).unwrap();
             if let Err(error) = frontend.queue(Packet::WindowResize(transport::WindowResize {
                 pane,
@@ -840,18 +860,20 @@ impl Daemon {
         }
     }
 
-    fn resize_session(&mut self, pane: u64, current: Option<(u64, &Frontend)>) {
+    fn sync_view(&mut self, pane: u64, current: Option<(u64, &Frontend)>) {
         // Input processing temporarily removes its frontend from the map.
-        let Some((_, owner)) = size_owner(
+        let viewers = pane_viewers(
             pane,
             self.frontends
                 .iter()
                 .map(|(&id, frontend)| (id, frontend))
                 .chain(current),
-        ) else {
+        );
+        let Some(session) = self.sessions.get_mut(&pane) else {
             return;
         };
-        let Some(session) = self.sessions.get_mut(&pane) else {
+        session.set_visible(viewers.visible);
+        let Some((_, owner)) = viewers.size_owner else {
             return;
         };
         if let Some(view) = owner.view(pane)
@@ -902,7 +924,7 @@ impl Daemon {
         }
         if self.frontends.len() != before {
             self.git_dirty = true;
-            self.resize_sessions(None);
+            self.sync_views(None);
         }
     }
 
@@ -986,11 +1008,16 @@ impl Daemon {
                 for other in self.frontends.values_mut() {
                     other.focused = false;
                 }
-                self.resize_sessions(Some((frontend_id, frontend)));
+                self.sync_views(Some((frontend_id, frontend)));
             }
             return Ok(());
         }
-        if let StreamCommand::Subscribe { panes } = command {
+        if let StreamCommand::Subscribe {
+            panes,
+            window_visible,
+        } = command
+        {
+            frontend.window_visible = window_visible;
             if let Some(pane) = frontend.output.image_pane()
                 && !panes.contains(&pane)
             {
@@ -1005,7 +1032,7 @@ impl Daemon {
                     frontend.panes.entry(id).or_default().set_visible(true);
                 }
             }
-            self.resize_sessions(Some((frontend_id, frontend)));
+            self.sync_views(Some((frontend_id, frontend)));
             return Ok(());
         }
         if let StreamCommand::GitSubscribe { mut panes } = command {
@@ -1077,7 +1104,7 @@ impl Daemon {
             if let Some(presentation) = &mut pane.presentation {
                 presentation.view.set_graphics_viewport(geometry);
             }
-            self.resize_session(id, Some((frontend_id, frontend)));
+            self.sync_view(id, Some((frontend_id, frontend)));
             return Ok(());
         }
         match command {
@@ -1365,7 +1392,7 @@ impl Daemon {
             })?;
         }
         if appearance_changed {
-            self.resize_session(id, Some((frontend_id, frontend)));
+            self.sync_view(id, Some((frontend_id, frontend)));
         }
         Ok(())
     }
@@ -1561,7 +1588,7 @@ impl Daemon {
         if self.frontends.len() != before {
             self.git_dirty = true;
             // Keep handoff changes pending even if survivors were already sent a frame.
-            self.resize_sessions(None);
+            self.sync_views(None);
         }
         // Another stream's enqueue may have evicted a frontend already visited
         // by this broadcast. Release its view state and socket this turn.
@@ -2350,6 +2377,7 @@ mod tests {
                     StreamRequest::pane(
                         1,
                         StreamCommand::Subscribe {
+                            window_visible: true,
                             panes: HashSet::from([1]),
                         },
                     ),
@@ -2447,6 +2475,7 @@ mod tests {
                         StreamRequest::pane(
                             1,
                             StreamCommand::Subscribe {
+                                window_visible: true,
                                 panes: HashSet::from([1]),
                             },
                         ),
@@ -2464,6 +2493,7 @@ mod tests {
                         StreamRequest::pane(
                             1,
                             StreamCommand::Subscribe {
+                                window_visible: true,
                                 panes: HashSet::new(),
                             },
                         ),
@@ -2526,6 +2556,7 @@ mod tests {
                 StreamRequest::pane(
                     1,
                     StreamCommand::Subscribe {
+                        window_visible: true,
                         panes: HashSet::from([1]),
                     },
                 ),

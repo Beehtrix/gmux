@@ -331,7 +331,7 @@ pub fn run() -> anyhow::Result<()> {
             } else {
                 daemon.cancel_frontend_reads(id);
                 daemon.git_dirty = true;
-                daemon.resize_sessions(None);
+                daemon.sync_views(None);
             }
         }
         drop(input_cost);

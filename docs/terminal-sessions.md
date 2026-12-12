@@ -36,6 +36,11 @@ visibility, split proportions, zoom, Find query, selection, scroll position,
 and window dimensions. One terminal engine serves all views of a pane. Input
 from any view reaches the same PTY.
 
+A program can query pane visibility with `CSI ? 998 n` or enable visibility
+reports with `CSI ? 2033 h`. All panes in the active tab count as visible
+while at least one local or remote window shows them. Changing focus alone
+does not hide a pane. Minimized, suspended and unmapped windows do not count.
+
 The most recently focused client viewing a pane controls its PTY size. Other
 views remember their requested sizes and apply them when they become the owner.
 When a program requests a grid size with `CSI 8 ; rows ; cols t`, the daemon

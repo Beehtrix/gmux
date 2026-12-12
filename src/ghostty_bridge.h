@@ -308,6 +308,7 @@ bool gmux_engine_feed(GmuxEngine *engine, const uint8_t *data, size_t len, size_
 typedef bool (*GmuxWriterFn)(void *userdata, const uint8_t *data, size_t len);
 
 GmuxEngine *gmux_engine_new(void *userdata, GmuxEventFn callback);
+void gmux_engine_set_visible(GmuxEngine *engine, bool visible);
 void gmux_engine_free(GmuxEngine *engine);
 // Serialized terminal state, distinct from the viewport snapshot below.
 int gmux_engine_checkpoint(GmuxEngine *engine, GmuxWriterFn write, void *userdata,

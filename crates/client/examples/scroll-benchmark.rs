@@ -157,7 +157,7 @@ fn run(cached: bool, rtt: Duration, tcp: bool, long: bool) -> anyhow::Result<ser
     )?;
     manager.install_metadata(&[meta], 0);
     let session = manager.attach(1, &Theme::adwaita(true))?;
-    manager.set_visible([1].into())?;
+    manager.set_subscription([1].into(), false)?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while session.borrow().snapshot().frame.scrollback.offset != 80 {
         manager.poll();

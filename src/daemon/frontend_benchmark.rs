@@ -73,7 +73,13 @@ fn frontend_pane_workload() {
                 .input(
                     id,
                     &mut frontend,
-                    StreamRequest::pane(1, StreamCommand::Subscribe { panes }),
+                    StreamRequest::pane(
+                        1,
+                        StreamCommand::Subscribe {
+                            panes,
+                            window_visible: true,
+                        },
+                    ),
                 )
                 .unwrap();
             daemon

@@ -202,6 +202,7 @@ fn manager() -> (SessionManager, incoming::Sender, SessionHandle) {
             git_panes: HashSet::new(),
             git_subscription_pending: false,
             visible: HashSet::new(),
+            window_visible: false,
             subscription_pending: false,
             frame_interval: transport::DEFAULT_FRAME_INTERVAL,
             frame_interval_sent: true,
@@ -1953,7 +1954,7 @@ fn cached_scrolling_is_immediate_and_reconciles_ordered_deltas_and_invalidations
     handle.borrow_mut().scroll_to(2);
     assert!(handle.borrow().viewport.prediction.is_none());
     assert_eq!(handle.borrow().text(), "xx\nyy");
-    manager.set_visible(HashSet::new()).unwrap();
+    manager.set_subscription(HashSet::new(), false).unwrap();
     assert!(handle.borrow().viewport.cache.is_empty());
 }
 
@@ -2328,13 +2329,19 @@ fn viewport_subscription_retries_after_command_backpressure() {
         .connection
         .send(request(json!({"method":"input","bytes":[]})))
         .unwrap();
-    assert!(manager.set_visible(HashSet::from([1])).is_err());
+    assert!(manager.set_subscription(HashSet::from([1]), true).is_err());
     assert_eq!(wire(receiver.try_recv().unwrap())["method"], "input");
     assert!(manager.poll().is_empty());
     assert_eq!(
         wire(receiver.try_recv().unwrap()),
-        json!({"method":"subscribe","panes":[1]})
+        json!({"method":"subscribe","panes":[1],"window_visible":true})
     );
+    manager.set_subscription(HashSet::from([1]), false).unwrap();
+    assert_eq!(
+        wire(receiver.try_recv().unwrap()),
+        json!({"method":"subscribe","panes":[1],"window_visible":false})
+    );
+    manager.set_subscription(HashSet::from([1]), false).unwrap();
     assert!(manager.poll().is_empty());
     assert!(receiver.try_recv().is_err());
 }

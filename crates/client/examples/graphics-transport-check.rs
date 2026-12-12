@@ -39,7 +39,7 @@ fn main() -> anyhow::Result<()> {
     let text = client.attach(text_id, &theme)?;
     image.borrow_mut().resize(40, 8, 8, 16, 320, 128)?;
     text.borrow_mut().resize(80, 24, 8, 16, 640, 384)?;
-    client.set_visible([image_id, text_id].into_iter().collect())?;
+    client.set_subscription([image_id, text_id].into_iter().collect(), false)?;
     client.set_clipboard_reads(true)?;
     text.borrow().clipboard_changed(Destination::Clipboard, 1)?;
     wait(|| {
