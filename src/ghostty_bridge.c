@@ -2243,7 +2243,7 @@ static int rectangle_padding(GhosttyGridRef ref, uint16_t left, uint16_t right, 
     return 0;
 }
 // Isolate unwritten default cells from the pinned styled formatter's deferred
-// blanks, which otherwise inherit the preceding text's background. This only
+// blanks, which otherwise inherit the preceding background or link. This only
 // splits formatter ranges; Ghostty still emits every grapheme and CSS style.
 static int format_copy_range(GhosttyTerminal terminal, GhosttyFormatter formatter, bool html,
     const GhosttySelection *selection, GhosttyWriter writer, uint16_t cols,
@@ -2251,7 +2251,8 @@ static int format_copy_range(GhosttyTerminal terminal, GhosttyFormatter formatte
     if (!html) return format_terminal_range(formatter, selection, writer);
     GhosttySelection range = *selection;
     GhosttyGridRef previous = selection->start;
-    bool styled = false;
+    bool styled = false, written = false;
+    GhosttyCell glyph = {0};
     for (uint32_t y = start / cols; y <= end / cols; y++) {
         uint16_t left = y == start / cols ? start % cols : 0;
         uint16_t right = y == end / cols ? (uint16_t)(end % cols) : (uint16_t)(cols - 1);
@@ -2271,12 +2272,17 @@ static int format_copy_range(GhosttyTerminal terminal, GhosttyFormatter formatte
                 ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &text) ||
                 ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_STYLING, &styling)) return -1;
             if (wide == GHOSTTY_CELL_WIDE_NARROW || wide == GHOSTTY_CELL_WIDE_WIDE) {
-                if (!text && !styling && styled) {
+                bool linked = false;
+                if (!text && !styling && written && !styled &&
+                    ghostty_cell_get(glyph, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &linked)) return -1;
+                if (!text && !styling && (styled || linked)) {
                     range.end = previous;
                     if (format_terminal_range(formatter, &range, writer)) return -1;
                     range.start = ref;
                 }
                 styled = styling;
+                written = text;
+                glyph = cell;
             }
             previous = ref;
         }

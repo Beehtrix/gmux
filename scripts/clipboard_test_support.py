@@ -38,6 +38,7 @@ class ClipboardHTML(HTMLParser):
         self.styles = []
         self.active_styles = []
         self.runs = []
+        self.links = []
         self.feed(html)
         self.close()
         assert not self.stack, self.stack
@@ -46,7 +47,12 @@ class ClipboardHTML(HTMLParser):
         assert "var(" not in html and "<style" not in html, html
 
     def handle_starttag(self, tag, attrs):
-        assert tag in ("div", "span"), (tag, attrs)
+        if tag == "a":
+            assert "a" not in self.stack and attrs[0][0] == "href", attrs
+            self.links.append((attrs[0][1], ""))
+            attrs = attrs[1:]
+        else:
+            assert tag in ("div", "span"), (tag, attrs)
         assert len(attrs) == 1 and attrs[0][0] == "style", attrs
         self.styles.append(attrs[0][1])
         self.stack.append(tag)
@@ -57,6 +63,9 @@ class ClipboardHTML(HTMLParser):
         self.active_styles.pop()
 
     def handle_data(self, data):
+        if "a" in self.stack:
+            href, text = self.links[-1]
+            self.links[-1] = (href, text + data)
         self.parts.append(data)
         self.runs.append((data, tuple(self.active_styles)))
 

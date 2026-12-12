@@ -327,13 +327,19 @@ fn copy_measurements() {
     assert!(cells.is_multiple_of(1000) && cells <= 131_000);
     let mut engine = Engine::new().unwrap();
     engine.resize(1000, (cells / 1000) as u16, 0, 0).unwrap();
-    let sequence = match case.as_str() {
-        "uniform" => "x",
-        "styled" => "\x1b[31mx\x1b[32mx",
-        "heavy" => "\x1b[1;3;4:3;9;38;2;11;22;33;48;2;44;55;66mx\x1b[38;2;77;88;99mx",
+    let (sequence, characters) = match case.as_str() {
+        "uniform" => ("x", 1),
+        "linked" => (
+            "\x1b]8;;https://example.test/a?x=1&y=2\x07\x1b[31m0123456789\x1b[32mabcdefghij\x1b]8;;\x07",
+            20,
+        ),
+        "styled" => ("\x1b[31mx\x1b[32mx", 2),
+        "heavy" => (
+            "\x1b[1;3;4:3;9;38;2;11;22;33;48;2;44;55;66mx\x1b[38;2;77;88;99mx",
+            2,
+        ),
         _ => panic!("unknown case"),
     };
-    let characters = if case == "uniform" { 1 } else { 2 };
     engine.write(sequence.repeat(cells / characters).as_bytes());
     engine
         .select(

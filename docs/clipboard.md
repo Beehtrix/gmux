@@ -5,6 +5,14 @@ Destinations that accept HTML can preserve terminal colors and formatting.
 Text editors and terminal paste receive plain text. The same behavior applies
 to local and remote panes, keyboard shortcuts, and context menus.
 
+HTML copies preserve explicit OSC 8 links to HTTP, HTTPS, and mailto
+destinations. A link can point somewhere different from its displayed text.
+Unsupported schemes, invalid UTF-8, control characters, whitespace, backslashes,
+and targets longer than 16 KiB leave the label unlinked. Mailto links also
+reject malformed percent escapes and encoded NULs. Encoded line breaks are
+allowed only as CRLF pairs in the message body. Plain text and ANSI exports
+include only the displayed text of links.
+
 Both representations use the requesting window's tracked terminal selection.
 Linear selections join soft wraps. Rectangles preserve physical rows, selected
 blank cells, trailing padding, and complete wide glyphs at their edges. Copy
@@ -21,16 +29,15 @@ The pinned libghostty formatter supplies escaping and terminal style markup.
 Gmux preserves whitespace, replaces its page blocks with inline wrappers,
 resolves palette colors into inline RGB values, and checks the resulting text
 against the plain copy. Unwritten gaps start a fresh formatter range so they
-cannot inherit the preceding text's background.
+cannot inherit the preceding text's background or link.
 
 Formatting follows the pinned formatter's capabilities. Reverse text uses its
 CSS color-inversion filter, and faint text uses opacity; these can differ from
 terminal rendering. Background colors on entirely unwritten rows are omitted.
-Blink and some text decorations depend on the destination. OSC 8 hyperlink targets are omitted because the formatter can cross hyperlink
-and style tag boundaries. Images, terminal font settings, and exact glyph
-metrics are not included. HTML cannot guarantee identical layout in every
-application. If the formatter's HTML cannot represent the same text, only
-plain text is offered.
+Blink and some text decorations depend on the destination. Images, terminal
+font settings, and exact glyph metrics are not included. HTML cannot guarantee
+identical layout in every application. If the formatter's HTML cannot represent
+the same text, only plain text is offered.
 
 `gmux command-output` prints plain text without generating HTML. Add `--html`
 to return JSON containing `text` and optional `html`. Socket clients can request
