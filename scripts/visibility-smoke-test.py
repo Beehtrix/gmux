@@ -7,10 +7,7 @@ from test_support import AppFixture, wait_for
 
 
 with AppFixture() as fixture:
-    fixture.rpc("connection-edit", connection="local", remote_access=dict(
-        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    fixture.start(cargo_binary("gmux"), "serve")
-    address = wait_for(lambda: fixture.rpc("status")["bound_address"])
+    address = fixture.start_server(cargo_binary("gmux"))
     probe = ReadProbe(fixture)
     observer = Client(fixture, probe.pane)
     observer.send("focused", active=True)

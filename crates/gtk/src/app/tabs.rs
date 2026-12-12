@@ -505,17 +505,10 @@ impl Ui {
         }
     }
     pub(super) fn split_pane(self: &Rc<Self>, id: PaneRef, down: bool) {
-        self.command(
-            Command::Tab(TabCommand::Split {
-                pane: Some(id),
-                down,
-            }),
-            |ui, result| {
-                if let Err(e) = result {
-                    ui.message(&e.to_string());
-                }
-            },
-        );
+        self.run_command(Command::Tab(TabCommand::Split {
+            pane: Some(id),
+            down,
+        }));
     }
     pub(super) fn close_pane(self: &Rc<Self>, id: PaneRef) -> anyhow::Result<()> {
         let tab = self

@@ -4,142 +4,110 @@ pub struct Command {
     keywords: &'static str,
 }
 
+const fn command(title: &'static str, action: &'static str, keywords: &'static str) -> Command {
+    Command {
+        title,
+        action,
+        keywords,
+    }
+}
+
 pub const COMMANDS: &[Command] = &[
-    Command {
-        title: "New Tab",
-        action: "new",
-        keywords: "create terminal shell session",
-    },
-    Command {
-        title: "New Window",
-        action: "new-window",
-        keywords: "open another window same terminals",
-    },
-    Command {
-        title: "Add Workspace…",
-        action: "new-workspace",
-        keywords: "create new group project",
-    },
-    Command {
-        title: "Manage Workspaces…",
-        action: "manage-workspaces",
-        keywords: "edit remove delete groups projects",
-    },
-    Command {
-        title: "Manage Connections…",
-        action: "manage-connections",
-        keywords: "add edit rename remove local remote connection connections connect reconnect machine hostname server network tailscale authentication token",
-    },
-    Command {
-        title: "Split Right",
-        action: "split-right",
-        keywords: "horizontal pane side",
-    },
-    Command {
-        title: "Split Down",
-        action: "split-down",
-        keywords: "vertical pane below bottom",
-    },
-    Command {
-        title: "Close Pane",
-        action: "close",
-        keywords: "remove terminal",
-    },
-    Command {
-        title: "Close Tab",
-        action: "close-active-tab",
-        keywords: "remove terminals whole all panes",
-    },
-    Command {
-        title: "Select All",
-        action: "select-all",
-        keywords: "terminal text history scrollback selection",
-    },
-    Command {
-        title: "Find in Terminal…",
-        action: "find",
-        keywords: "search text match locate",
-    },
-    Command {
-        title: "Clear Screen",
-        action: "clear-screen",
-        keywords: "erase scrollback history output terminal",
-    },
-    Command {
-        title: "Go to Previous Prompt",
-        action: "previous-prompt",
-        keywords: "shell command history scroll navigation",
-    },
-    Command {
-        title: "Go to Next Prompt",
-        action: "next-prompt",
-        keywords: "shell command history scroll navigation",
-    },
-    Command {
-        title: "Select Last Command Output",
-        action: "select-output",
-        keywords: "shell result text selection",
-    },
-    Command {
-        title: "Copy Last Command Output",
-        action: "copy-output",
-        keywords: "shell result text clipboard",
-    },
-    Command {
-        title: "Rename Tab…",
-        action: "rename",
-        keywords: "edit name title",
-    },
-    Command {
-        title: "Show or Hide Tabs",
-        action: "sidebar",
-        keywords: "toggle sidebar panel",
-    },
-    Command {
-        title: "Search Tabs…",
-        action: "search-tabs",
-        keywords: "find titles connections machines workspaces directories branches sidebar",
-    },
-    Command {
-        title: "Zoom In",
-        action: "zoom-in",
-        keywords: "increase enlarge text size",
-    },
-    Command {
-        title: "Zoom Out",
-        action: "zoom-out",
-        keywords: "decrease shrink text size",
-    },
-    Command {
-        title: "Reset Zoom",
-        action: "zoom-reset",
-        keywords: "normal default text size restore",
-    },
-    Command {
-        title: "Preferences",
-        action: "preferences",
-        keywords: "settings options configuration font theme appearance cursor",
-    },
-    Command {
-        title: "Keyboard Shortcuts",
-        action: "shortcuts",
-        keywords: "help keys keybindings bindings accelerators",
-    },
-    Command {
-        title: "Toggle Fullscreen",
-        action: "fullscreen",
-        keywords: "maximize full screen window",
-    },
-    Command {
-        title: "Close Window",
-        action: "close-window",
-        keywords: "detach keep terminals running background",
-    },
-    Command {
-        title: "Quit Gmux",
-        action: "quit",
-        keywords: "exit stop daemon terminals shutdown",
-    },
+    command("New Tab", "new", "create terminal shell session"),
+    command(
+        "New Window",
+        "new-window",
+        "open another window same terminals",
+    ),
+    command(
+        "Add Workspace…",
+        "new-workspace",
+        "create new group project",
+    ),
+    command(
+        "Manage Workspaces…",
+        "manage-workspaces",
+        "edit remove delete groups projects",
+    ),
+    command(
+        "Manage Connections…",
+        "manage-connections",
+        "add edit rename remove local remote connection connections connect reconnect machine hostname server network tailscale authentication token",
+    ),
+    command("Split Right", "split-right", "horizontal pane side"),
+    command("Split Down", "split-down", "vertical pane below bottom"),
+    command("Close Pane", "close", "remove terminal"),
+    command(
+        "Close Tab",
+        "close-active-tab",
+        "remove terminals whole all panes",
+    ),
+    command(
+        "Select All",
+        "select-all",
+        "terminal text history scrollback selection",
+    ),
+    command("Find in Terminal…", "find", "search text match locate"),
+    command(
+        "Clear Screen",
+        "clear-screen",
+        "erase scrollback history output terminal",
+    ),
+    command(
+        "Go to Previous Prompt",
+        "previous-prompt",
+        "shell command history scroll navigation",
+    ),
+    command(
+        "Go to Next Prompt",
+        "next-prompt",
+        "shell command history scroll navigation",
+    ),
+    command(
+        "Select Last Command Output",
+        "select-output",
+        "shell result text selection",
+    ),
+    command(
+        "Copy Last Command Output",
+        "copy-output",
+        "shell result text clipboard",
+    ),
+    command("Rename Tab…", "rename", "edit name title"),
+    command("Show or Hide Tabs", "sidebar", "toggle sidebar panel"),
+    command(
+        "Search Tabs…",
+        "search-tabs",
+        "find titles connections machines workspaces directories branches sidebar",
+    ),
+    command("Zoom In", "zoom-in", "increase enlarge text size"),
+    command("Zoom Out", "zoom-out", "decrease shrink text size"),
+    command(
+        "Reset Zoom",
+        "zoom-reset",
+        "normal default text size restore",
+    ),
+    command(
+        "Preferences",
+        "preferences",
+        "settings options configuration font theme appearance cursor",
+    ),
+    command(
+        "Keyboard Shortcuts",
+        "shortcuts",
+        "help keys keybindings bindings accelerators",
+    ),
+    command(
+        "Toggle Fullscreen",
+        "fullscreen",
+        "maximize full screen window",
+    ),
+    command(
+        "Close Window",
+        "close-window",
+        "detach keep terminals running background",
+    ),
+    command("Quit Gmux", "quit", "exit stop daemon terminals shutdown"),
 ];
 
 pub struct Query {

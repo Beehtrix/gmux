@@ -17,11 +17,13 @@ mod terminal;
 mod terminal_canvas;
 
 use crate::client::control::PublicRequest;
-use gmux_protocol::control::{PaneRequest, TabCommand};
 type LayoutCommand = crate::client::control::Command<u64, u64>;
 use crate::client::model;
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use gmux_client::ipc;
+use clap::{Parser, Subcommand, parser::ValueSource};
+use gmux_client::{
+    cli::{TerminalCommand, print_response},
+    ipc,
+};
 use gmux_protocol::{control::pane_method, theme};
 use std::path::PathBuf;
 
@@ -76,52 +78,8 @@ enum Command {
         #[arg(long)]
         workspace: Option<u64>,
     },
-    /// Split a pane. Defaults to the calling shell's pane or the window's active pane.
-    Split {
-        /// Pane ID; defaults to GMUX_PANE or the active pane when GTK is open.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-        #[arg(long)]
-        down: bool,
-    },
-    /// Send literal text to a pane. Add --enter to run a command.
-    Send {
-        text: String,
-        /// Pane ID; defaults to GMUX_PANE or the active pane when GTK is open.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-        #[arg(long)]
-        enter: bool,
-    },
-    /// Read the visible screen or a range of retained rows.
-    Read {
-        /// Pane ID; defaults to GMUX_PANE or the active pane when GTK is open.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-        /// Include ANSI colors and text attributes.
-        #[arg(long)]
-        ansi: bool,
-        /// First retained row (zero-based, inclusive). Defaults to the oldest with --end.
-        #[arg(long)]
-        start: Option<u32>,
-        /// Last retained row (inclusive). Defaults to the newest with --start.
-        #[arg(long)]
-        end: Option<u32>,
-    },
-    /// Read OSC 8 targets and ranges from the displayed GTK viewport.
-    Links {
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-    },
-    /// Deliver a notification to clients viewing a pane.
-    Notify {
-        #[arg(long, default_value = "")]
-        title: String,
-        message: String,
-        /// Pane ID; defaults to GMUX_PANE or the active pane when GTK is open.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-    },
+    #[command(flatten)]
+    Terminal(TerminalCommand),
     /// Focus a tab, pane, or workspace in the graphical app.
     ///
     /// Requires a running GTK app. For a workspace, omit --connection.
@@ -136,31 +94,6 @@ enum Command {
         /// Pane ID on the selected connection.
         #[arg(long)]
         pane: Option<u64>,
-    },
-    /// Close a pane and terminate its process.
-    Close {
-        /// Pane ID; defaults to GMUX_PANE or the active pane when GTK is open.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-    },
-    /// Close a tab and all of its terminal processes.
-    CloseTab {
-        /// Tab ID on the selected connection.
-        #[arg(long)]
-        tab: u64,
-    },
-    /// Set a tab's shared name.
-    Rename {
-        /// Tab ID on the selected connection.
-        #[arg(long)]
-        tab: u64,
-        name: String,
-    },
-    /// Restore the tab's automatic name.
-    ResetName {
-        /// Tab ID on the selected connection.
-        #[arg(long)]
-        tab: u64,
     },
     /// Save a PNG of the application window.
     ///
@@ -246,14 +179,6 @@ fn workspace_directories(
     Ok(directories)
 }
 use crate::client::ipc::call;
-fn print_response(response: serde_json::Value, plain_text: bool) -> anyhow::Result<()> {
-    if plain_text && let Some(text) = response.get("text").and_then(|v| v.as_str()) {
-        println!("{text}");
-    } else {
-        println!("{}", serde_json::to_string_pretty(&response)?);
-    }
-    Ok(())
-}
 
 fn launch_in_running_app(cli: &Cli) -> anyhow::Result<bool> {
     if !cli.new_window && cli.connection.is_none() && cli.directory.is_none() {
@@ -277,8 +202,7 @@ fn launch_in_running_app(cli: &Cli) -> anyhow::Result<bool> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let matches = Cli::command().get_matches();
-    let mut cli = Cli::from_arg_matches(&matches)?;
+    let (mut cli, source) = gmux_client::cli::parse::<Cli>()?;
     if let Some(name) = &cli.connection
         && name != "local"
         && gmux_client::connections::Catalog::load()?.is_local(name)
@@ -287,20 +211,11 @@ fn main() -> anyhow::Result<()> {
     }
     // IDs inherited from a shell belong to this computer, independently of
     // the active window's default connection.
-    if cli.connection.is_none()
-        && let Some((name, args)) = matches.subcommand()
-        && match name {
-            name if pane_method(name) => {
-                args.value_source("pane") == Some(clap::parser::ValueSource::EnvVariable)
-            }
-            "move" => args.value_source("tab") == Some(clap::parser::ValueSource::EnvVariable),
-            _ => false,
-        }
-    {
+    if cli.connection.is_none() && source == Some(ValueSource::EnvVariable) {
         cli.connection = Some("local".into());
     }
     if let Some(command) = cli.command {
-        let plain_text = matches!(&command, Command::Read { .. });
+        let plain_text = matches!(&command, Command::Terminal(TerminalCommand::Read { .. }));
         let rpc = matches!(&command, Command::Rpc { .. });
         anyhow::ensure!(
             cli.connection.is_none()
@@ -384,36 +299,7 @@ fn main() -> anyhow::Result<()> {
             Command::Move { tab, workspace } => {
                 serde_json::to_value(LayoutCommand::Move { tab, workspace })?
             }
-            Command::Split { pane, down } => {
-                serde_json::to_value(TabCommand::<u64, u64>::Split { pane, down })?
-            }
-            Command::Send { text, pane, enter } => serde_json::to_value(PaneRequest::Send {
-                text,
-                pane,
-                paste: true,
-                enter,
-            })?,
-            Command::Links { pane } => serde_json::to_value(PaneRequest::Links { pane })?,
-            Command::Read {
-                pane,
-                ansi,
-                start,
-                end,
-            } => serde_json::to_value(PaneRequest::Read {
-                pane,
-                ansi,
-                start,
-                end,
-            })?,
-            Command::Notify {
-                title,
-                message,
-                pane,
-            } => serde_json::to_value(PaneRequest::Notify {
-                title,
-                message,
-                pane,
-            })?,
+            Command::Terminal(command) => command.request()?,
             Command::Focus {
                 tab,
                 workspace,
@@ -424,18 +310,6 @@ fn main() -> anyhow::Result<()> {
                 workspace,
                 pane,
             })?,
-            Command::Close { pane } => {
-                serde_json::to_value(TabCommand::<u64, u64>::Close { pane })?
-            }
-            Command::CloseTab { tab } => {
-                serde_json::to_value(TabCommand::<u64, u64>::CloseTab { tab })?
-            }
-            Command::Rename { tab, name } => {
-                serde_json::to_value(TabCommand::<u64, u64>::Rename { tab, name })?
-            }
-            Command::ResetName { tab } => {
-                serde_json::to_value(TabCommand::<u64, u64>::ResetName { tab })?
-            }
             Command::Screenshot { path } => serde_json::to_value(PublicRequest::Screenshot {
                 path: std::path::absolute(path)?,
             })?,
@@ -443,53 +317,37 @@ fn main() -> anyhow::Result<()> {
         };
         let response = if let Some(connection) = cli.connection {
             if connection != "local" {
-                // A local shell's numeric pane environment must not target a remote pane.
-                if let Some((name, args)) = matches.subcommand()
-                    && pane_method(name)
-                    && args.value_source("pane") != Some(clap::parser::ValueSource::CommandLine)
-                {
-                    request["pane"] = serde_json::Value::Null;
+                let method = request["method"].as_str().unwrap_or("");
+                if rpc {
+                    anyhow::ensure!(
+                        !pane_method(method) || request["pane"].as_u64().is_some(),
+                        "Remote pane requests require an explicit pane field"
+                    );
+                    anyhow::ensure!(
+                        method != "move" || request["tab"].as_u64().is_some(),
+                        "Moving a remote tab requires an explicit tab field"
+                    );
+                } else if source != Some(ValueSource::CommandLine) {
+                    anyhow::ensure!(
+                        !pane_method(method),
+                        "Remote pane commands require an explicit --pane"
+                    );
+                    anyhow::ensure!(
+                        method != "move",
+                        "Moving a remote tab requires an explicit --tab"
+                    );
                 }
                 anyhow::ensure!(
-                    !request["method"].as_str().is_some_and(pane_method)
-                        || request["pane"].as_u64().is_some(),
-                    if rpc {
-                        "Remote pane requests require an explicit pane field"
-                    } else {
-                        "Remote pane commands require an explicit --pane"
-                    }
+                    !LayoutCommand::workspace_method(method),
+                    "Workspace commands control the GTK app; omit --connection"
                 );
-                {
-                    if let Some(("move", args)) = matches.subcommand()
-                        && args.value_source("tab") != Some(clap::parser::ValueSource::CommandLine)
-                    {
-                        request["tab"] = serde_json::Value::Null;
-                    }
-                    anyhow::ensure!(
-                        request["method"] != "move" || request["tab"].as_u64().is_some(),
-                        if rpc {
-                            "Moving a remote tab requires an explicit tab field"
-                        } else {
-                            "Moving a remote tab requires an explicit --tab"
-                        }
-                    );
-                    anyhow::ensure!(
-                        !request["method"]
-                            .as_str()
-                            .is_some_and(LayoutCommand::workspace_method),
-                        "Workspace commands control the GTK app; omit --connection"
-                    );
-                }
             }
             if request["method"] == "focus"
                 || LayoutCommand::supports(request["method"].as_str().unwrap_or(""))
             {
                 request["connection"] = serde_json::json!(connection);
-                let response = call(request)?;
-                print_response(response, plain_text)?;
-                return Ok(());
-            }
-            if connection == "local" {
+                call(request)?
+            } else if connection == "local" {
                 ipc::Endpoint::local().call(request)?
             } else {
                 ipc::Endpoint::remote(connection, None).call(request)?
@@ -497,8 +355,7 @@ fn main() -> anyhow::Result<()> {
         } else {
             call(request)?
         };
-        print_response(response, plain_text)?;
-        return Ok(());
+        return print_response(response, plain_text);
     }
     if launch_in_running_app(&cli)? {
         return Ok(());

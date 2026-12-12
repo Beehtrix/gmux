@@ -1,9 +1,10 @@
-use clap::{
-    Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum, parser::ValueSource,
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, parser::ValueSource};
+use gmux_client::{
+    cli::{TerminalCommand, print_response},
+    ipc,
 };
-use gmux_client::ipc;
 use gmux_protocol::control::{
-    Command as TerminalCommand, OutputFormat, PaneRequest, PublicRequest, TabCommand, pane_method,
+    Command as LayoutCommand, OutputFormat, PaneRequest, PublicRequest, pane_method,
 };
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::PathBuf};
@@ -47,43 +48,8 @@ enum Command {
         #[arg(long)]
         directory: Option<PathBuf>,
     },
-    /// Split a pane. Locally defaults to the pane in the calling shell.
-    Split {
-        /// Pane ID; defaults to GMUX_PANE or the only pane locally.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-        #[arg(long)]
-        down: bool,
-    },
-    /// Send literal text to a pane. Add --enter to run a command.
-    Send {
-        text: String,
-        /// Pane ID; defaults to GMUX_PANE or the only pane locally.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-        #[arg(long)]
-        enter: bool,
-    },
-    /// Read the visible screen or a range of retained rows.
-    Read {
-        /// Pane ID; defaults to GMUX_PANE or the only pane locally.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-        /// Include ANSI colors and text attributes.
-        #[arg(long)]
-        ansi: bool,
-        /// First retained row (zero-based, inclusive). Defaults to the oldest with --end.
-        #[arg(long)]
-        start: Option<u32>,
-        /// Last retained row (inclusive). Defaults to the newest with --start.
-        #[arg(long)]
-        end: Option<u32>,
-    },
-    /// Read OSC 8 targets and cell ranges in the default daemon viewport.
-    Links {
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-    },
+    #[command(flatten)]
+    Terminal(TerminalCommand),
     /// Inspect program status records, command lifecycle, and process metadata.
     Metadata {
         #[arg(long, env = "GMUX_PANE")]
@@ -106,40 +72,6 @@ enum Command {
         /// Include ANSI colors and text attributes.
         #[arg(long, conflicts_with = "html")]
         ansi: bool,
-    },
-    /// Deliver a notification to clients viewing a pane.
-    Notify {
-        #[arg(long, default_value = "")]
-        title: String,
-        message: String,
-        /// Pane ID; defaults to GMUX_PANE or the only pane locally.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-    },
-    /// Close a pane and terminate its process.
-    Close {
-        /// Pane ID; defaults to GMUX_PANE or the only pane locally.
-        #[arg(long, env = "GMUX_PANE")]
-        pane: Option<u64>,
-    },
-    /// Close a tab and all of its terminal processes.
-    CloseTab {
-        /// Tab ID on the selected connection.
-        #[arg(long)]
-        tab: u64,
-    },
-    /// Set a tab's shared name.
-    Rename {
-        /// Tab ID on the selected connection.
-        #[arg(long)]
-        tab: u64,
-        name: String,
-    },
-    /// Restore the tab's automatic name.
-    ResetName {
-        /// Tab ID on the selected connection.
-        #[arg(long)]
-        tab: u64,
     },
     /// Stop the daemon and its terminal processes, saving history.
     Stop,
@@ -294,14 +226,12 @@ fn run() -> anyhow::Result<()> {
         };
         return options.run();
     }
-    let matches = Cli::command().get_matches();
-    let cli = Cli::from_arg_matches(&matches)?;
+    let (cli, source) = gmux_client::cli::parse::<Cli>()?;
     if let Command::Serve(options) = cli.command {
         anyhow::ensure!(
             cli.connection.is_none(),
             "serve runs locally; connection selectors require a management command"
         );
-        drop(matches);
         return options.run();
     }
     let connection = match cli.connection {
@@ -316,19 +246,11 @@ fn run() -> anyhow::Result<()> {
     if remote && matches!(cli.command, Command::Connection { .. }) {
         anyhow::bail!("Connection configuration belongs to this client; omit --connection");
     }
-    if remote
-        && let Some((name, args)) = matches.subcommand()
-        && pane_method(name)
-    {
-        anyhow::ensure!(
-            args.value_source("pane") == Some(ValueSource::CommandLine),
-            "Remote pane commands require an explicit --pane"
-        );
-    }
+    let rpc = matches!(cli.command, Command::Rpc { .. });
     let stop = matches!(&cli.command, Command::Stop);
     let plain_text = matches!(
         &cli.command,
-        Command::Read { .. } | Command::Output { html: false, .. }
+        Command::Terminal(TerminalCommand::Read { .. }) | Command::Output { html: false, .. }
     );
     let request = match cli.command {
         Command::Serve(_) => unreachable!(),
@@ -343,40 +265,17 @@ fn run() -> anyhow::Result<()> {
         )?,
         Command::Status => serde_json::to_value(PublicRequest::<u64>::Status)?,
         Command::List => serde_json::to_value(PublicRequest::<u64>::List)?,
-        Command::New { name, directory } => {
-            serde_json::to_value(TerminalCommand::<u64, u64>::New {
-                name,
-                directory: if remote {
-                    directory
-                } else {
-                    directory
-                        .map(|path| {
-                            std::path::absolute(gmux_platform::unix::paths::expand_home(&path))
-                        })
-                        .transpose()?
-                },
-            })?
-        }
-        Command::Split { pane, down } => {
-            serde_json::to_value(TabCommand::<u64, u64>::Split { pane, down })?
-        }
-        Command::Close { pane } => serde_json::to_value(TabCommand::<u64, u64>::Close { pane })?,
-        Command::CloseTab { tab } => {
-            serde_json::to_value(TabCommand::<u64, u64>::CloseTab { tab })?
-        }
-        Command::Rename { tab, name } => {
-            serde_json::to_value(TabCommand::<u64, u64>::Rename { tab, name })?
-        }
-        Command::ResetName { tab } => {
-            serde_json::to_value(TabCommand::<u64, u64>::ResetName { tab })?
-        }
-        Command::Send { text, pane, enter } => serde_json::to_value(PaneRequest::Send {
-            pane,
-            text,
-            paste: true,
-            enter,
+        Command::New { name, directory } => serde_json::to_value(LayoutCommand::<u64, u64>::New {
+            name,
+            directory: if remote {
+                directory
+            } else {
+                directory
+                    .map(|path| std::path::absolute(gmux_platform::unix::paths::expand_home(&path)))
+                    .transpose()?
+            },
         })?,
-        Command::Links { pane } => serde_json::to_value(PaneRequest::Links { pane })?,
+        Command::Terminal(command) => command.request()?,
         Command::Metadata { pane } => serde_json::to_value(PaneRequest::Metadata { pane })?,
         Command::Output {
             pane,
@@ -394,26 +293,6 @@ fn run() -> anyhow::Result<()> {
             } else {
                 OutputFormat::Text
             },
-        })?,
-        Command::Read {
-            pane,
-            ansi,
-            start,
-            end,
-        } => serde_json::to_value(PaneRequest::Read {
-            pane,
-            ansi,
-            start,
-            end,
-        })?,
-        Command::Notify {
-            title,
-            message,
-            pane,
-        } => serde_json::to_value(PaneRequest::Notify {
-            pane,
-            title,
-            message,
         })?,
         Command::Stop => serde_json::to_value(PublicRequest::<u64>::Stop)?,
         Command::Rpc { request } => serde_json::from_str(&request)?,
@@ -489,25 +368,26 @@ fn run() -> anyhow::Result<()> {
             }
         },
     };
+    let method = request["method"].as_str().unwrap_or_default();
+    if remote && !rpc && pane_method(method) {
+        anyhow::ensure!(
+            source == Some(ValueSource::CommandLine),
+            "Remote pane commands require an explicit --pane"
+        );
+    }
+    let endpoint = || {
+        connection.map_or_else(ipc::Endpoint::local, |name| {
+            ipc::Endpoint::remote(name, None)
+        })
+    };
     let response = if stop {
-        let endpoint = connection.map_or_else(ipc::Endpoint::local, |name| {
-            ipc::Endpoint::remote(name, None)
-        });
-        serde_json::to_value(endpoint.stop(None)?)?
-    } else if TerminalCommand::<u64, u64>::supports(request["method"].as_str().unwrap_or("")) {
-        let endpoint = connection.map_or_else(ipc::Endpoint::local, |name| {
-            ipc::Endpoint::remote(name, None)
-        });
-        serde_json::to_value(endpoint.command_result(serde_json::from_value(request)?, None)?)?
-    } else if let Some(connection) = connection {
-        ipc::Endpoint::remote(connection, None).call(request)?
+        serde_json::to_value(endpoint().stop(None)?)?
+    } else if LayoutCommand::<u64, u64>::supports(method) {
+        serde_json::to_value(endpoint().command_result(serde_json::from_value(request)?, None)?)?
+    } else if remote {
+        endpoint().call(request)?
     } else {
         gmux_client::connections::call(request)?
     };
-    if plain_text && let Some(text) = response.get("text").and_then(Value::as_str) {
-        println!("{text}");
-    } else {
-        println!("{}", serde_json::to_string_pretty(&response)?);
-    }
-    Ok(())
+    print_response(response, plain_text)
 }

@@ -12,6 +12,17 @@ import time
 from daemon_test_support import stop_daemon
 
 
+def native_check(name, *flags):
+    root = Path(__file__).resolve().parent.parent
+    prefix = Path(os.environ.get("GHOSTTY_PREFIX", root / ".deps/ghostty"))
+    check = root / "artifacts" / name
+    check.parent.mkdir(exist_ok=True)
+    subprocess.run(["cc", "-O2", "-std=c11", *flags, f"-I{prefix}/include",
+                    root / "scripts" / f"{name}.c", f"-L{prefix}/lib", f"-Wl,-rpath,{prefix}/lib",
+                    "-lghostty-vt", "-o", check], check=True)
+    subprocess.run([check], check=True)
+
+
 def rpc(socket_path, method, /, *, timeout=21, check=True, client=True, env=None, **params):
     if client and env is not None and method in {"connection-list", "connection-add", "connection-edit", "connection-remove", "_connection-call"}:
         from cargo_test_support import cargo_binary
@@ -325,6 +336,12 @@ class AppFixture:
         process = subprocess.Popen([str(binary), *map(str, args)], env=self.env, **kwargs)
         self.processes.append(process)
         return process
+
+    def start_server(self, binary, **kwargs):
+        self.rpc("connection-edit", connection="local", remote_access=dict(
+            enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
+        self.start(binary, "serve", **kwargs)
+        return wait_for(lambda: self.rpc("status")["bound_address"])
 
     def start_app(self, binary, *args, **kwargs):
         process = self.start(binary, *args, **kwargs)

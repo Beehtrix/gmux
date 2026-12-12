@@ -46,7 +46,7 @@ with AppFixture(dict(desktop_notifications=False), prefix="gmux-multi-window-", 
         assert launcher.wait(timeout=8) == 0
         windows = wait_for(lambda: (windows if len(windows := fixture.rpc("windows")["windows"]) == 2 else None))
         second = next(w["id"] for w in windows if w["id"] != first)
-        wait_for(lambda: fixture.rpc("status")["local_clients"] == 2)
+        wait_for(lambda: fixture.rpc("status")["local_clients"] == 2 and state(second)["tabs"])
         assert [t["id"] for t in state(first)["tabs"]] == [t["id"] for t in state(second)["tabs"]] == [tab]
         fixture.rpc("action", window=second, name="new-window")
         windows = wait_for(lambda: (windows if len(windows := fixture.rpc("windows")["windows"]) == 3 else None))
@@ -68,7 +68,7 @@ with AppFixture(dict(desktop_notifications=False), prefix="gmux-multi-window-", 
             desktop.launch_action("new-window", Gio.AppLaunchContext())
             windows = wait_for(lambda: (windows if len(windows := fixture.rpc("windows")["windows"]) == 3 else None))
         third = next(w["id"] for w in windows if w["id"] not in (first, second))
-        wait_for(lambda: fixture.rpc("status")["local_clients"] == 3)
+        wait_for(lambda: fixture.rpc("status")["local_clients"] == 3 and state(third)["tabs"])
         assert fixture.rpc("status")["pid"] == daemon_pid
         for window in (first, second, third):
             view = state(window)
@@ -395,6 +395,7 @@ app.run()
     with scenario("an explicit startup directory selects a new tab in the saved workspace"):
         # Save a workspace filter and an existing selection before restarting.
         app = fixture.start_app(cargo_binary("gmux-gtk"), stdout=log, stderr=log)
+        wait_for(lambda: any(t["id"] == tab for t in fixture.rpc("list")["tabs"]))
         fixture.rpc("move", tab=tab, workspace=kept)
         fixture.rpc("filter", workspace=kept)
         fixture.rpc("detach")

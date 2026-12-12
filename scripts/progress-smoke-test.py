@@ -97,11 +97,8 @@ with scenario("standalone progress and expiry respect independent frontend inter
 
 
 with (artifacts / "progress-smoke.log").open("w") as log, AppFixture() as owner, AppFixture() as receiver:
-    owner.rpc("connection-edit", connection="local", remote_access=dict(
-        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    owner.start(daemon, "serve", stdout=log, stderr=log)
+    address = owner.start_server(daemon, stdout=log, stderr=log)
     receiver.start(daemon, "serve", stdout=log, stderr=log)
-    address = wait_for(lambda: owner.rpc("status")["bound_address"])
     receiver.rpc("connection-add", name="owner", address=address, authentication=dict(mode="none"))
     created = owner.rpc("new", directory=str(owner.path))
     pane = created["pane"]

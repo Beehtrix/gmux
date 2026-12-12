@@ -598,6 +598,7 @@ name = "gmux-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "gmux-platform",
  "gmux-protocol",
  "libc",

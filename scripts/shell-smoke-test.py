@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise real Bash/Zsh startup and semantic shell state over daemon streams."""
 import json
-import os
 from pathlib import Path
 import shlex
 import shutil
@@ -187,13 +186,10 @@ for shell, options in [("bash", {}), ("bash", dict(array=True)),
     shell_fixture(shell, **options)
 
 with AppFixture(prefix="gmux-semantic-") as f:
-    f.rpc("connection-edit", connection="local", remote_access=dict(
-        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    f.start(binary, "serve", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    wait_for(lambda: f.rpc("status"))
+    address = f.start_server(binary, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pane = f.rpc("new", directory=str(f.path))["pane"]
     probe = ProgressProbe(f, pane)
-    first, second = Client(f, pane), Client(f, pane, address=f.rpc("status")["bound_address"])
+    first, second = Client(f, pane), Client(f, pane, address=address)
     try:
         first.send("resize", cols=16, rows=3)
         first.barrier(1)

@@ -1,5 +1,5 @@
 use super::*;
-use crate::remote::tests::{layout, request, wire};
+use crate::remote::tests::{command_queue, layout, request, wire};
 use crate::remote::*;
 use gmux_protocol::cells::{decoration, underline};
 use gmux_protocol::transport::{Notification, PaneHeader};
@@ -24,16 +24,7 @@ fn resident_pixels_share_capacity_and_release_it_on_shrink_or_detach() {
 #[test]
 fn cache_pressure_preserves_displayed_prediction_until_real_invalidation() {
     let (mut manager, sender, session) = manager();
-    let frame = Frame {
-        cols: 2,
-        rows: 2,
-        scrollback: gmux_protocol::Scrollback {
-            total: 20,
-            offset: 0,
-            len: 2,
-        },
-        ..Frame::default()
-    };
+    let frame = history_frame(0);
     {
         let mut session = session.borrow_mut();
         session.viewport.frame = frame;
@@ -47,37 +38,35 @@ fn cache_pressure_preserves_displayed_prediction_until_real_invalidation() {
         assert!(session.viewport.predict(2));
         session.viewport.cache.evict();
     }
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta: session.borrow().viewport.meta.clone(),
-                frame: Some(Frame {
-                    cursor_password_input: true,
-                    ..frame
-                }),
-                generation: 7,
-                cache_origin: 100,
-                cache: Some(Default::default()),
-                ..PaneHeader::default()
-            },
-            cells: Vec::new(),
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta: session.borrow().viewport.meta.clone(),
+            frame: Some(Frame {
+                cursor_password_input: true,
+                ..frame
+            }),
+            generation: 7,
+            cache_origin: 100,
+            cache: Some(Default::default()),
+            ..PaneHeader::default()
+        },
+        Vec::new(),
+    );
     manager.poll();
     assert!(session.borrow().viewport.prediction.is_some());
     assert_eq!(session.borrow().snapshot().cells[0].text(), "p");
     assert!(session.borrow().snapshot().frame.cursor_password_input);
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta: session.borrow().viewport.meta.clone(),
-                generation: 8,
-                cache_origin: 100,
-                ..PaneHeader::default()
-            },
-            cells: Vec::new(),
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta: session.borrow().viewport.meta.clone(),
+            generation: 8,
+            cache_origin: 100,
+            ..PaneHeader::default()
+        },
+        Vec::new(),
+    );
     manager.poll();
     assert!(session.borrow().viewport.prediction.is_none());
 }
@@ -85,16 +74,7 @@ fn cache_pressure_preserves_displayed_prediction_until_real_invalidation() {
 #[test]
 fn manager_shutdown_releases_optional_storage_even_when_views_survive() {
     let (mut manager, sender, session) = manager();
-    let frame = Frame {
-        cols: 2,
-        rows: 2,
-        scrollback: gmux_protocol::Scrollback {
-            total: 20,
-            offset: 0,
-            len: 2,
-        },
-        ..Frame::default()
-    };
+    let frame = history_frame(0);
     {
         let mut session = session.borrow_mut();
         session.viewport.frame = frame;
@@ -107,7 +87,7 @@ fn manager_shutdown_releases_optional_storage_even_when_views_survive() {
     }
     let image_pool = Arc::new(tokio::sync::Semaphore::new(4096));
     let image_credit = image_pool.clone().try_acquire_many_owned(4096).unwrap();
-    let packet = Packet::Pane(gmux_protocol::transport::PaneUpdate {
+    let packet = Packet::Pane(PaneUpdate {
         header: PaneHeader {
             meta: session.borrow().viewport.meta.clone(),
             ..Default::default()
@@ -127,6 +107,25 @@ fn manager_shutdown_releases_optional_storage_even_when_views_survive() {
     assert_eq!(image_pool.available_permits(), 4096);
     assert_eq!(session.borrow().viewport.cache.retained_bytes(), 0);
     assert!(session.borrow().viewport.prediction.is_none());
+}
+
+fn send_pane(sender: &incoming::Sender, header: PaneHeader, cells: Vec<Cell>) {
+    sender
+        .send(Ok(Packet::Pane(PaneUpdate { header, cells })))
+        .unwrap();
+}
+
+fn history_frame(offset: u64) -> Frame {
+    Frame {
+        cols: 2,
+        rows: 2,
+        scrollback: gmux_protocol::Scrollback {
+            total: 20,
+            offset,
+            len: 2,
+        },
+        ..Frame::default()
+    }
 }
 
 fn viewport() -> Viewport {
@@ -169,16 +168,10 @@ fn apply_rows(view: &mut Viewport, rows: Vec<u16>, cells: Vec<Cell>) -> ViewChan
 }
 
 fn manager() -> (SessionManager, incoming::Sender, SessionHandle) {
-    let (socket, _) = UnixStream::pair().unwrap();
-    let (commands, _) = tokio::sync::mpsc::channel(1);
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    manager_with(command_queue(1).0)
+}
+
+fn manager_with(connection: Rc<Connection>) -> (SessionManager, incoming::Sender, SessionHandle) {
     let (sender, receiver) = incoming::channel(incoming::MAX_BYTES, 64);
     let wake = gmux_platform::unix::ipc::Wake::new().unwrap();
     let session = Rc::new(RefCell::new(RemoteSession {
@@ -230,16 +223,7 @@ fn clipboard_generations_coalesce_across_panes_and_retry_after_queue_pressure() 
         },
     );
     let second = manager.attach(2, &Theme::adwaita(true)).unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    let (connection, mut receiver, _peer) = command_queue(1);
     first.borrow_mut().connection = connection.clone();
     second.borrow_mut().connection = connection;
     for index in 0..128 {
@@ -263,33 +247,16 @@ fn clipboard_generations_coalesce_across_panes_and_retry_after_queue_pressure() 
     assert!(receiver.try_recv().is_err());
 
     // A replacement connection must advertise its own initial generation.
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    second.borrow_mut().connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    let (connection, mut receiver, _peer) = command_queue(1);
+    second.borrow_mut().connection = connection;
     second.borrow().clipboard_changed(Clipboard, 2).unwrap();
     assert_eq!(wire(receiver.try_recv().unwrap())["epoch"], 2);
 }
 
 #[test]
 fn clipboard_capability_changes_coalesce_and_failed_advertisements_can_retry() {
-    let (mut manager, _, _) = manager();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    manager.connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    let (connection, mut receiver, _peer) = command_queue(1);
+    let (mut manager, _, _) = manager_with(connection);
     manager.set_clipboard_writes(false).unwrap();
     assert!(receiver.try_recv().is_err());
     for _ in 0..10 {
@@ -439,21 +406,20 @@ fn link_only_frames_and_late_scroll_replies_keep_displayed_targets_atomic() {
     let send = |sender: &incoming::Sender, handle: &SessionHandle, serial, uri: &str| {
         let mut frame = handle.borrow().viewport.frame;
         frame.scrollback.offset = serial;
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta: handle.borrow().viewport.meta.clone(),
-                    frame: Some(frame),
-                    scroll_serial: serial,
-                    hyperlinks: Some(Hyperlinks {
-                        targets: vec![uri.into()],
-                        spans: vec![[0, 2, 0]],
-                    }),
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap();
+        send_pane(
+            sender,
+            PaneHeader {
+                meta: handle.borrow().viewport.meta.clone(),
+                frame: Some(frame),
+                scroll_serial: serial,
+                hyperlinks: Some(Hyperlinks {
+                    targets: vec![uri.into()],
+                    spans: vec![[0, 2, 0]],
+                }),
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
     };
     send(&sender, &session, 2, "test:newer-scroll");
     send(&other_sender, &other, 7, "test:other-client");
@@ -476,17 +442,16 @@ fn link_only_frames_and_late_scroll_replies_keep_displayed_targets_atomic() {
         Some("test:other-client")
     );
     drop(screen);
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta: session.borrow().viewport.meta.clone(),
-                frame: Some(session.borrow().viewport.frame),
-                hyperlinks: Some(Hyperlinks::default()),
-                ..PaneHeader::default()
-            },
-            cells: vec![],
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta: session.borrow().viewport.meta.clone(),
+            frame: Some(session.borrow().viewport.frame),
+            hyperlinks: Some(Hyperlinks::default()),
+            ..PaneHeader::default()
+        },
+        vec![],
+    );
     first.poll();
     assert_eq!(session.borrow().snapshot().hyperlinks.memory_size(), 0);
     send(&sender, &session, 3, "test:before-resize");
@@ -494,16 +459,15 @@ fn link_only_frames_and_late_scroll_replies_keep_displayed_targets_atomic() {
     let link_revision = session.borrow().snapshot().hyperlink_revision;
     let mut resized = session.borrow().viewport.frame;
     resized.cols = 3;
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta: session.borrow().viewport.meta.clone(),
-                frame: Some(resized),
-                ..PaneHeader::default()
-            },
-            cells: vec![],
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta: session.borrow().viewport.meta.clone(),
+            frame: Some(resized),
+            ..PaneHeader::default()
+        },
+        vec![],
+    );
     assert!(first.poll()[&1].changed);
     {
         let screen = session.borrow();
@@ -521,30 +485,10 @@ fn link_only_frames_and_late_scroll_replies_keep_displayed_targets_atomic() {
 #[test]
 fn cached_predictions_hide_links_until_the_canonical_view_is_displayed() {
     use gmux_protocol::hyperlinks::Hyperlinks;
-    let (mut manager, sender, handle) = manager();
+    let (connection, _receiver, _peer) = command_queue(32);
+    let (mut manager, sender, handle) = manager_with(connection);
     manager.visible.insert(1);
-    let (commands, mut _receiver) = tokio::sync::mpsc::channel(32);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
-    manager.connection = connection.clone();
-    handle.borrow_mut().connection = connection;
-    let frame = Frame {
-        cols: 2,
-        rows: 2,
-        scrollback: gmux_protocol::Scrollback {
-            total: 20,
-            offset: 4,
-            len: 2,
-        },
-        ..Frame::default()
-    };
+    let frame = history_frame(4);
     let header = |offset, serial| PaneHeader {
         frame: Some(Frame {
             scrollback: gmux_protocol::Scrollback {
@@ -577,10 +521,7 @@ fn cached_predictions_hide_links_until_the_canonical_view_is_displayed() {
     let send = |mut header: PaneHeader, cells| {
         header.meta = handle.borrow().viewport.meta.clone();
         sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header,
-                cells,
-            })))
+            .send(Ok(Packet::Pane(PaneUpdate { header, cells })))
             .unwrap();
     };
     let initial = || [row(b'e'), row(b'f'), (b'a'..=b'j').flat_map(row).collect()].concat();
@@ -769,7 +710,7 @@ fn streamed_oversized_packet_disconnects_after_applying_earlier_packets() {
     };
     manager.install_metadata(std::slice::from_ref(&meta), 1);
     let session = manager.attach(1, &Theme::adwaita(true)).unwrap();
-    let mut packet = Packet::Pane(gmux_protocol::transport::PaneUpdate {
+    let mut packet = Packet::Pane(PaneUpdate {
         header: PaneHeader {
             meta,
             notifications: vec![Notification::new("Job", "earlier notification")],
@@ -898,17 +839,8 @@ fn git_metadata_is_connection_scoped_ignores_old_directories_and_does_not_repain
 
 #[test]
 fn git_subscriptions_retry_after_command_backpressure() {
-    let (mut manager, _, _) = manager();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    manager.connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    let (connection, mut receiver, _peer) = command_queue(1);
+    let (mut manager, _, _) = manager_with(connection);
     manager
         .connection
         .send(StreamRequest::connection(StreamCommand::Focused {
@@ -920,44 +852,22 @@ fn git_subscriptions_retry_after_command_backpressure() {
     let _ = receiver.try_recv().unwrap();
     manager.poll();
     assert!(!manager.git_subscription_pending);
-    let mut bytes = Vec::new();
-    receiver
-        .try_recv()
-        .unwrap()
-        .outgoing
-        .write(&mut bytes, &mut Heartbeat::new(HEARTBEAT_INTERVAL))
-        .unwrap();
     assert_eq!(
-        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        wire(receiver.try_recv().unwrap()),
         json!({"method":"git-subscribe","panes":[1]})
     );
 }
 
 #[test]
 fn progress_and_program_status_changes_preserve_viewport_and_ordered_metadata() {
-    let (mut manager, sender, session) = manager();
+    let (connection, _outgoing, _peer) = command_queue(8);
+    let (mut manager, sender, session) = manager_with(connection);
     // Metadata must also leave a populated history cache and its active
     // prediction alone, rather than only preserving an empty live viewport.
     manager.visible.insert(1);
-    let (commands, mut _outgoing) = tokio::sync::mpsc::channel(8);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
-    manager.connection = connection.clone();
     {
         let mut session = session.borrow_mut();
-        session.connection = connection;
-        session.viewport.frame.scrollback = gmux_protocol::Scrollback {
-            total: 20,
-            offset: 4,
-            len: 2,
-        };
+        session.viewport.frame = history_frame(4);
         let frame = session.viewport.frame;
         session.viewport.cache.configure(1, frame);
         session.viewport.cache.insert(
@@ -989,15 +899,14 @@ fn progress_and_program_status_changes_preserve_viewport_and_ordered_metadata() 
             }))
             .unwrap(),
         );
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta: meta.clone(),
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta: meta.clone(),
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
         let updates = manager.poll();
         assert!(updates[&1].progress_changed);
         assert!(updates[&1].program_status_changed);
@@ -1032,16 +941,15 @@ fn idle_and_metadata_updates_do_not_repaint_or_change_cells() {
     let mut meta = session.borrow().viewport.meta.clone();
     meta.directory = PathBuf::from("/tmp/project");
     meta.title = "worker".into();
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta,
-                notifications: vec![Notification::new("Job", "ready")],
-                ..PaneHeader::default()
-            },
-            cells: vec![],
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta,
+            notifications: vec![Notification::new("Job", "ready")],
+            ..PaneHeader::default()
+        },
+        vec![],
+    );
     let updates = manager.poll();
     assert_eq!(updates.len(), 1);
     let update = &updates[&1];
@@ -1107,15 +1015,14 @@ fn exits_arrive_for_unattached_panes_and_survive_update_coalescing() {
         let mut meta = session.borrow().viewport.meta.clone();
         meta.id = id;
         meta.exited = exited;
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta,
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta,
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
     }
     let updates = manager.poll();
     assert_eq!(updates.len(), 2);
@@ -1138,16 +1045,15 @@ fn unattached_notifications_arrive_in_order_without_empty_metadata_updates() {
         meta.id = 2;
         meta.exited = exited;
         let empty = notifications.is_empty();
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta,
-                    notifications,
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta,
+                notifications,
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
         if empty {
             assert!(manager.poll().is_empty());
         }
@@ -1175,17 +1081,16 @@ fn queued_rows_coalesce_without_losing_cells_or_cursor_changes() {
         let mut cell = Cell::default();
         cell.set_text_bytes(&[text]).unwrap();
         frame.cursor_y = row;
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta: session.borrow().viewport.meta.clone(),
-                    frame: Some(frame),
-                    rows: vec![row],
-                    ..PaneHeader::default()
-                },
-                cells: vec![cell.clone(), cell],
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta: session.borrow().viewport.meta.clone(),
+                frame: Some(frame),
+                rows: vec![row],
+                ..PaneHeader::default()
+            },
+            vec![cell.clone(), cell],
+        );
     }
     let updates = manager.poll();
     assert_eq!(updates.len(), 1);
@@ -1211,7 +1116,7 @@ fn send_frame(
     selection: Option<Selection>,
 ) {
     sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
+        .send(Ok(Packet::Pane(PaneUpdate {
             header: PaneHeader {
                 meta: session.borrow().viewport.meta.clone(),
                 frame: Some(frame),
@@ -1239,18 +1144,17 @@ fn deferred_row_shifts_apply_in_order_before_disconnect() {
     let frame = session.borrow().viewport.frame;
     send_frame(&sender, &session, frame, vec![0, 1], cells("aabb"), None);
     for text in ["cc", "dd"] {
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta: session.borrow().viewport.meta.clone(),
-                    frame: Some(frame),
-                    row_shift: 1,
-                    rows: vec![1],
-                    ..PaneHeader::default()
-                },
-                cells: cells(text),
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta: session.borrow().viewport.meta.clone(),
+                frame: Some(frame),
+                row_shift: 1,
+                rows: vec![1],
+                ..PaneHeader::default()
+            },
+            cells(text),
+        );
     }
     drop(sender);
     for expected in ["aabb", "bbcc", "ccdd"] {
@@ -1341,29 +1245,19 @@ fn single_row_text_and_wide_layout_updates_invalidate_accessible_text() {
 fn selection_replies_wait_for_the_latest_range_or_clear() {
     use gmux_protocol::transport::SelectionMode;
     let (mut manager, sender, session) = manager();
-    let (commands, mut _outgoing) = tokio::sync::mpsc::channel(16);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    session.borrow_mut().connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
+    let (connection, _outgoing, _peer) = command_queue(16);
+    session.borrow_mut().connection = connection;
     let send = |serial, selection| {
         sender
-            .send(Ok(transport::Packet::Pane(
-                gmux_protocol::transport::PaneUpdate {
-                    header: PaneHeader {
-                        meta: session.borrow().viewport.meta.clone(),
-                        selection,
-                        selection_serial: serial,
-                        ..PaneHeader::default()
-                    },
-                    cells: Vec::new(),
+            .send(Ok(transport::Packet::Pane(PaneUpdate {
+                header: PaneHeader {
+                    meta: session.borrow().viewport.meta.clone(),
+                    selection,
+                    selection_serial: serial,
+                    ..PaneHeader::default()
                 },
-            )))
+                cells: Vec::new(),
+            })))
             .unwrap();
     };
     session
@@ -1454,71 +1348,49 @@ fn geometry_and_positions_survive_frames_without_row_deltas() {
 }
 #[test]
 fn output_and_pruning_preserve_predictions_until_their_rows_change() {
-    let (mut manager, sender, handle) = manager();
+    let (connection, _outgoing, _peer) = command_queue(32);
+    let (mut manager, sender, handle) = manager_with(connection);
     manager.visible.insert(1);
-    let (commands, mut _outgoing) = tokio::sync::mpsc::channel(32);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
-    manager.connection = connection.clone();
-    handle.borrow_mut().connection = connection;
-    let frame = Frame {
-        cols: 2,
-        rows: 2,
-        scrollback: gmux_protocol::Scrollback {
-            total: 20,
-            offset: 4,
-            len: 2,
-        },
-        ..Frame::default()
-    };
+    let frame = history_frame(4);
     let row = |value| {
         let mut cell = Cell::default();
         cell.set_text_bytes(&[value]).unwrap();
         [cell.clone(), cell]
     };
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta: handle.borrow().viewport.meta.clone(),
-                frame: Some(frame),
-                generation: 1,
-                rows: vec![0, 1],
-                cache: Some(transport::CachedRows {
-                    start: 0,
-                    row_flags: vec![0; 10],
-                }),
-                ..PaneHeader::default()
-            },
-            cells: row(b'e')
-                .into_iter()
-                .chain(row(b'f'))
-                .chain((b'a'..=b'j').flat_map(row))
-                .collect(),
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta: handle.borrow().viewport.meta.clone(),
+            frame: Some(frame),
+            generation: 1,
+            rows: vec![0, 1],
+            cache: Some(transport::CachedRows {
+                start: 0,
+                row_flags: vec![0; 10],
+            }),
+            ..PaneHeader::default()
+        },
+        row(b'e')
+            .into_iter()
+            .chain(row(b'f'))
+            .chain((b'a'..=b'j').flat_map(row))
+            .collect(),
+    );
     manager.poll();
     handle.borrow_mut().scroll_to(3);
     let send = |origin, valid, frame| {
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta: handle.borrow().viewport.meta.clone(),
-                    generation: 1,
-                    cache_origin: origin,
-                    cache_valid_before: Some(valid),
-                    frame,
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap()
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta: handle.borrow().viewport.meta.clone(),
+                generation: 1,
+                cache_origin: origin,
+                cache_valid_before: Some(valid),
+                frame,
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
     };
     send(0, 8, None);
     manager.poll();
@@ -1539,15 +1411,14 @@ fn output_and_pruning_preserve_predictions_until_their_rows_change() {
     assert_eq!(handle.borrow().snapshot().frame.scrollback.offset, 1);
     assert_eq!(handle.borrow().snapshot().cells[0].text(), "d");
     // Copy and selection metadata omit cache state and must not reset its origin.
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta: handle.borrow().viewport.meta.clone(),
-                ..PaneHeader::default()
-            },
-            cells: vec![],
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta: handle.borrow().viewport.meta.clone(),
+            ..PaneHeader::default()
+        },
+        vec![],
+    );
     manager.poll();
     assert_eq!(handle.borrow().snapshot().cells[0].text(), "d");
     send(2, 2, None);
@@ -1555,18 +1426,17 @@ fn output_and_pruning_preserve_predictions_until_their_rows_change() {
     assert!(handle.borrow().viewport.prediction.is_none());
     handle.borrow_mut().viewport.clear_cache();
     handle.borrow_mut().scroll_to(10);
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta: handle.borrow().viewport.meta.clone(),
-                generation: 2,
-                cache_origin: 100,
-                frame: Some(frame),
-                ..PaneHeader::default()
-            },
-            cells: vec![],
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta: handle.borrow().viewport.meta.clone(),
+            generation: 2,
+            cache_origin: 100,
+            frame: Some(frame),
+            ..PaneHeader::default()
+        },
+        vec![],
+    );
     manager.poll();
     assert_eq!(
         handle.borrow().viewport.scroll_target,
@@ -1578,22 +1448,10 @@ fn output_and_pruning_preserve_predictions_until_their_rows_change() {
 #[test]
 fn cached_edge_requests_coalesce_during_refill_but_misses_keep_pipelining() {
     let (mut manager, _sender, handle) = manager();
-    let (commands, mut outgoing) = tokio::sync::mpsc::channel(8);
-    let (socket, _peer) = UnixStream::pair().unwrap();
+    let (connection, mut outgoing, _peer) = command_queue(8);
     let mut session = handle.borrow_mut();
-    session.connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
-    session.viewport.frame.scrollback = gmux_protocol::Scrollback {
-        total: 20,
-        offset: 4,
-        len: 2,
-    };
+    session.connection = connection;
+    session.viewport.frame = history_frame(4);
     let frame = session.viewport.frame;
     session.viewport.cache.configure(1, frame);
     session.viewport.cache.insert(
@@ -1622,22 +1480,10 @@ fn cached_edge_requests_coalesce_during_refill_but_misses_keep_pipelining() {
 #[test]
 fn returning_to_the_live_bottom_does_not_debounce_cursor_synchronization() {
     let (_manager, _sender, handle) = manager();
-    let (commands, mut outgoing) = tokio::sync::mpsc::channel(8);
-    let (socket, _peer) = UnixStream::pair().unwrap();
+    let (connection, mut outgoing, _peer) = command_queue(8);
     let mut session = handle.borrow_mut();
-    session.connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
-    session.viewport.frame.scrollback = gmux_protocol::Scrollback {
-        total: 20,
-        offset: 4,
-        len: 2,
-    };
+    session.connection = connection;
+    session.viewport.frame = history_frame(4);
     session.viewport.frame.cursor_visible = 0;
     let frame = session.viewport.frame;
     session.viewport.cache.configure(1, frame);
@@ -1664,19 +1510,8 @@ fn returning_to_the_live_bottom_does_not_debounce_cursor_synchronization() {
 
 #[test]
 fn display_interval_changes_update_scroll_pacing_and_retry_after_backpressure() {
-    let (mut manager, _sender, handle) = manager();
-    let (commands, mut outgoing) = tokio::sync::mpsc::channel(1);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
-    manager.connection = connection.clone();
-    handle.borrow_mut().connection = connection;
+    let (connection, mut outgoing, _peer) = command_queue(1);
+    let (mut manager, _sender, handle) = manager_with(connection);
     manager.set_focused(true).unwrap();
     manager.set_frame_interval(Duration::from_micros(4167));
     assert_eq!(
@@ -1718,7 +1553,7 @@ fn wire_cache_retention_never_replaces_authoritative_viewport_deltas() {
         };
         let send = |header, cells| {
             let mut bytes = Vec::new();
-            Packet::Pane(gmux_protocol::transport::PaneUpdate { header, cells })
+            Packet::Pane(PaneUpdate { header, cells })
                 .encode_into(&mut bytes)
                 .unwrap();
             sender
@@ -1797,20 +1632,9 @@ fn wire_cache_retention_never_replaces_authoritative_viewport_deltas() {
 
 #[test]
 fn cached_scrolling_is_immediate_and_reconciles_ordered_deltas_and_invalidations() {
-    let (mut manager, sender, handle) = manager();
+    let (connection, mut receiver, _peer) = command_queue(32);
+    let (mut manager, sender, handle) = manager_with(connection);
     manager.visible.insert(1);
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(32);
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
-    manager.connection = connection.clone();
-    handle.borrow_mut().connection = connection;
     let row = |value: u8| {
         let mut cell = Cell::default();
         cell.set_text_bytes(&[value]).unwrap();
@@ -1818,20 +1642,13 @@ fn cached_scrolling_is_immediate_and_reconciles_ordered_deltas_and_invalidations
         vec![cell.clone(), cell]
     };
     let frame = Frame {
-        cols: 2,
-        rows: 2,
-        scrollback: gmux_protocol::Scrollback {
-            total: 20,
-            offset: 4,
-            len: 2,
-        },
         cursor_visible: 1,
         cursor_y: 1,
-        ..Frame::default()
+        ..history_frame(4)
     };
     let send = |offset, serial, generation, shift, rows, cells, cache| {
         sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
+            .send(Ok(Packet::Pane(PaneUpdate {
                 header: PaneHeader {
                     meta: handle.borrow().viewport.meta.clone(),
                     frame: Some(Frame {
@@ -1924,16 +1741,15 @@ fn cached_scrolling_is_immediate_and_reconciles_ordered_deltas_and_invalidations
         json!({"method":"scroll-to","pane":1,"row":4,"serial":5})
     );
     assert_eq!(wire(receiver.try_recv().unwrap())["method"], "copy");
-    sender
-        .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-            header: PaneHeader {
-                meta: handle.borrow().viewport.meta.clone(),
-                generation: 2,
-                ..PaneHeader::default()
-            },
-            cells: Vec::new(),
-        })))
-        .unwrap();
+    send_pane(
+        &sender,
+        PaneHeader {
+            meta: handle.borrow().viewport.meta.clone(),
+            generation: 2,
+            ..PaneHeader::default()
+        },
+        Vec::new(),
+    );
     assert!(manager.poll()[&1].changed);
     assert!(
         handle.borrow().viewport.prediction.is_none(),
@@ -1961,16 +1777,8 @@ fn cached_scrolling_is_immediate_and_reconciles_ordered_deltas_and_invalidations
 #[test]
 fn key_actions_survive_the_frontend_command_queue() {
     let (_, _, session) = manager();
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(8);
-    session.borrow_mut().connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    let (connection, mut receiver, _peer) = command_queue(8);
+    session.borrow_mut().connection = connection;
     for (action, expected) in [
         (KeyAction::Press, "press"),
         (KeyAction::Repeat, "repeat"),
@@ -2004,19 +1812,8 @@ fn key_actions_survive_the_frontend_command_queue() {
 
 #[test]
 fn rapid_scroll_events_pipeline_before_viewport_replies_arrive() {
-    let (mut manager, sender, session) = manager();
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(128);
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
-    manager.connection = connection.clone();
-    session.borrow_mut().connection = connection;
+    let (connection, mut receiver, _peer) = command_queue(128);
+    let (mut manager, sender, session) = manager_with(connection);
     // The full cadence is longer than any test runtime, so the release in
     // the dedicated cadence test is the only deadline path.
     session.borrow_mut().viewport.scroll_cadence = Duration::from_secs(600);
@@ -2027,17 +1824,16 @@ fn rapid_scroll_events_pipeline_before_viewport_replies_arrive() {
         json!({"method":"scroll-to","pane":1,"row":10,"serial":1})
     );
     let reply = |serial, frame| {
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta: session.borrow().viewport.meta.clone(),
-                    frame,
-                    scroll_serial: serial,
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta: session.borrow().viewport.meta.clone(),
+                frame,
+                scroll_serial: serial,
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
     };
     // A responsive viewport acknowledges each scroll before the next wheel
     // event arrives: scrolling streams at input rate instead of pacing at
@@ -2104,19 +1900,8 @@ fn rapid_scroll_events_pipeline_before_viewport_replies_arrive() {
 
 #[test]
 fn a_coalesced_scroll_target_releases_at_the_cadence_without_responses() {
-    let (mut manager, _sender, session) = manager();
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(8);
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
-    manager.connection = connection.clone();
-    session.borrow_mut().connection = connection;
+    let (connection, mut receiver, _peer) = command_queue(8);
+    let (mut manager, _sender, session) = manager_with(connection);
 
     session.borrow_mut().scroll_to(10);
     assert_eq!(
@@ -2165,19 +1950,8 @@ fn a_coalesced_scroll_target_releases_at_the_cadence_without_responses() {
 
 #[test]
 fn queue_backpressure_suspends_expired_scroll_deadlines_until_progress() {
-    let (mut manager, _sender, session) = manager();
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    });
-    manager.connection = connection.clone();
-    session.borrow_mut().connection = connection;
+    let (connection, mut receiver, _peer) = command_queue(1);
+    let (mut manager, _sender, session) = manager_with(connection);
     session.borrow_mut().scroll_to(10);
     session.borrow_mut().scroll_to(20);
     session
@@ -2201,19 +1975,8 @@ fn queue_backpressure_suspends_expired_scroll_deadlines_until_progress() {
 
 #[test]
 fn commands_follow_the_latest_scroll_target_under_backpressure() {
-    let (mut manager, _sender, session) = manager();
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(2);
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
-    manager.connection = connection.clone();
-    session.borrow_mut().connection = connection;
+    let (connection, mut receiver, _peer) = command_queue(2);
+    let (mut manager, _sender, session) = manager_with(connection);
     let mut meta = session.borrow().viewport.meta.clone();
     meta.id = 2;
     manager.metadata.insert(2, meta);
@@ -2255,23 +2018,11 @@ fn commands_follow_the_latest_scroll_target_under_backpressure() {
 
 #[test]
 fn scroll_requests_coalesce_under_backpressure_and_ignore_stale_acknowledgements() {
-    let (mut manager, sender, session) = manager();
-    let (socket, _) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    let (connection, mut receiver, _) = command_queue(1);
     connection
         .send(request(json!({"method":"input","bytes":[]})))
         .unwrap();
-    manager.connection = connection.clone();
-    session.borrow_mut().connection = connection;
+    let (mut manager, sender, session) = manager_with(connection);
     session.borrow_mut().scroll_to(10);
     session.borrow_mut().scroll_to(20);
     assert!(session.borrow().scroll_pending());
@@ -2288,17 +2039,16 @@ fn scroll_requests_coalesce_under_backpressure_and_ignore_stale_acknowledgements
             offset: serial * 10,
             len: 2,
         };
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta: session.borrow().viewport.meta.clone(),
-                    frame: Some(frame),
-                    scroll_serial: serial,
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta: session.borrow().viewport.meta.clone(),
+                frame: Some(frame),
+                scroll_serial: serial,
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
         assert!(manager.poll()[&1].changed);
         assert_eq!(session.borrow().scroll_pending(), serial < 2);
         assert_eq!(session.borrow().snapshot().revision, 0);
@@ -2313,18 +2063,8 @@ fn scroll_requests_coalesce_under_backpressure_and_ignore_stale_acknowledgements
 
 #[test]
 fn viewport_subscription_retries_after_command_backpressure() {
-    let (mut manager, _sender, _session) = manager();
-    let (socket, _) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-
-    manager.connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    let (connection, mut receiver, _) = command_queue(1);
+    let (mut manager, _sender, _session) = manager_with(connection);
     manager
         .connection
         .send(request(json!({"method":"input","bytes":[]})))
@@ -2356,15 +2096,14 @@ fn acknowledging_an_alert_ignores_old_packets_and_keeps_new_alerts() {
     for (sequence, expected) in [(7, false), (0, false), (8, true)] {
         let mut meta = session.borrow().viewport.meta.clone();
         meta.unread_sequence = sequence;
-        sender
-            .send(Ok(Packet::Pane(gmux_protocol::transport::PaneUpdate {
-                header: PaneHeader {
-                    meta,
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta,
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
         assert_eq!(manager.poll()[&1].unread, Some(expected));
         assert_eq!(session.borrow().unread(), expected);
     }
@@ -2372,18 +2111,8 @@ fn acknowledging_an_alert_ignores_old_packets_and_keeps_new_alerts() {
 
 #[test]
 fn read_acknowledgements_retry_after_command_backpressure() {
-    let (mut manager, _sender, session) = manager();
-    let (socket, _) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-
-    manager.connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
+    let (connection, mut receiver, _) = command_queue(1);
+    let (mut manager, _sender, session) = manager_with(connection);
     manager
         .connection
         .send(request(json!({"method":"input","bytes":[]})))
@@ -2458,19 +2187,8 @@ fn scroll_effects_commit_only_after_admission_and_retry_at_the_display_cadence()
 #[test]
 fn a_forced_scroll_can_succeed_before_selection_admission_fails() {
     use gmux_protocol::transport::SelectionMode;
-    let (mut manager, sender, session) = manager();
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(1);
-    let connection = Rc::new(Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-    });
-    manager.connection = connection.clone();
-    session.borrow_mut().connection = connection;
+    let (connection, mut receiver, _peer) = command_queue(1);
+    let (mut manager, sender, session) = manager_with(connection);
     session.borrow_mut().viewport.scroll_cadence = Duration::from_secs(600);
     session.borrow_mut().scroll_to(10);
     assert_eq!(wire(receiver.try_recv().unwrap())["serial"], 1);
@@ -2498,17 +2216,16 @@ fn a_forced_scroll_can_succeed_before_selection_admission_fails() {
     assert!(session.borrow().clear_selection().is_ok());
     assert_eq!(wire(receiver.try_recv().unwrap())["serial"], 2);
     for (serial, selection) in [(1, Some(Selection::linear(0, 1))), (2, None)] {
-        sender
-            .send(Ok(Packet::Pane(PaneUpdate {
-                header: PaneHeader {
-                    meta: session.borrow().viewport.meta.clone(),
-                    selection_serial: serial,
-                    selection,
-                    ..PaneHeader::default()
-                },
-                cells: vec![],
-            })))
-            .unwrap();
+        send_pane(
+            &sender,
+            PaneHeader {
+                meta: session.borrow().viewport.meta.clone(),
+                selection_serial: serial,
+                selection,
+                ..PaneHeader::default()
+            },
+            vec![],
+        );
         manager.poll();
         assert_eq!(session.borrow().selection_pending(), serial == 1);
         assert_eq!(session.borrow().selection(), None);

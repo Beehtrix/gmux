@@ -107,10 +107,8 @@ impl Ui {
         );
         let weak = Rc::downgrade(self);
         action.connect_activate(move |_, value| {
-            if let (Some(ui), Some(filter)) =
-                (weak.upgrade(), value.and_then(|v| v.get::<String>()))
-            {
-                let filter = match filter.as_str() {
+            if let (Some(ui), Some(filter)) = (weak.upgrade(), value.and_then(|v| v.str())) {
+                let filter = match filter {
                     "all" => TabFilter::All,
                     id => match id.parse() {
                         Ok(id) => TabFilter::Workspace(id),
@@ -133,73 +131,30 @@ impl Ui {
             }
         });
         self.window.add_action(&action);
-        let action = gio::SimpleAction::new(
-            "new-workspace-for-tab",
-            Some(&String::static_variant_type()),
-        );
+        self.target_action("new-workspace-for-tab", Self::new_workspace_for_tab);
+        self.target_action("rename-tab", Self::rename_tab);
+        self.target_action("reset-name", Self::reset_tab_name);
+        self.target_action("close-tab", Self::request_close_tab);
+        self.target_action("new-tab-machine", Self::new_tab_on_machine);
+    }
+
+    fn target_action<T: std::str::FromStr + 'static>(
+        self: &Rc<Self>,
+        name: &str,
+        run: fn(&Rc<Self>, T),
+    ) {
+        let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
         let weak = Rc::downgrade(self);
         action.connect_activate(move |_, value| {
-            if let (Some(ui), Some(tab)) = (
-                weak.upgrade(),
-                value
-                    .and_then(|v| v.get::<String>())
-                    .and_then(|s| s.parse::<TabRef>().ok()),
-            ) {
-                ui.new_workspace_for_tab(tab);
-            }
-        });
-        self.window.add_action(&action);
-        let action =
-            gio::SimpleAction::new("new-tab-machine", Some(&String::static_variant_type()));
-        let weak = Rc::downgrade(self);
-        action.connect_activate(move |_, value| {
-            if let (Some(ui), Some(id)) = (weak.upgrade(), value.and_then(|v| v.get::<String>()))
-                && let Ok(daemon) = serde_json::from_value(json!(id))
+            if let Some(ui) = weak.upgrade()
+                && let Some(target) = value.and_then(|v| v.str()).and_then(|s| s.parse().ok())
             {
-                ui.new_tab_on_machine(daemon);
-            }
-        });
-        self.window.add_action(&action);
-        let action = gio::SimpleAction::new("rename-tab", Some(&String::static_variant_type()));
-        let weak = Rc::downgrade(self);
-        action.connect_activate(move |_, value| {
-            if let (Some(ui), Some(id)) = (
-                weak.upgrade(),
-                value
-                    .and_then(|v| v.get::<String>())
-                    .and_then(|s| s.parse::<TabRef>().ok()),
-            ) {
-                ui.rename_tab(id);
-            }
-        });
-        self.window.add_action(&action);
-        let action = gio::SimpleAction::new("reset-name", Some(&String::static_variant_type()));
-        let weak = Rc::downgrade(self);
-        action.connect_activate(move |_, value| {
-            if let (Some(ui), Some(id)) = (
-                weak.upgrade(),
-                value
-                    .and_then(|v| v.get::<String>())
-                    .and_then(|s| s.parse::<TabRef>().ok()),
-            ) {
-                ui.reset_tab_name(id);
-            }
-        });
-        self.window.add_action(&action);
-        let action = gio::SimpleAction::new("close-tab", Some(&String::static_variant_type()));
-        let weak = Rc::downgrade(self);
-        action.connect_activate(move |_, value| {
-            if let (Some(ui), Some(id)) = (
-                weak.upgrade(),
-                value
-                    .and_then(|v| v.get::<String>())
-                    .and_then(|s| s.parse::<TabRef>().ok()),
-            ) {
-                ui.request_close_tab(id);
+                run(&ui, target);
             }
         });
         self.window.add_action(&action);
     }
+
     pub(super) fn action(self: &Rc<Self>, name: &str) {
         if TAB_ACTIONS.contains(&name) && self.active.get().is_none() {
             return;
@@ -212,60 +167,18 @@ impl Ui {
                     self.message(&error.to_string());
                 }
             }
-            "new" => {
-                self.new_tab();
-            }
+            "new" => self.new_tab(),
             "new-workspace" => self.workspace_editor(None),
             "manage-workspaces" => self.manage_workspaces(),
             "manage-connections" => self.manage_connections(),
-            "split-right" | "split-down" => {
-                if let Some(p) = self.active_pane() {
-                    self.split_pane(p.id, name == "split-down");
-                }
-            }
-            "close" => {
-                if let Some(p) = self.active_pane() {
-                    self.request_close(p.id);
-                }
-            }
             "close-empty-window" if self.active.get().is_none() => self.window.close(),
             "close-window" => self.window.close(),
             "close-active-tab" => self.request_close_tab(self.active.get().unwrap()),
-            "select-all" => {
-                if let Some(p) = self.active_pane() {
-                    p.select_all();
-                }
-            }
-            "copy" => {
-                if let Some(p) = self.active_pane() {
-                    p.copy();
-                }
-            }
-            "paste" => {
-                if let Some(p) = self.active_pane() {
-                    p.paste();
-                }
-            }
             "find" => {
                 let show = !self.search.is_search_mode();
                 self.search.set_search_mode(show);
                 if show {
                     self.search_entry.grab_focus();
-                }
-            }
-            "clear-screen" => {
-                if let Some(p) = self.active_pane() {
-                    p.clear_screen();
-                }
-            }
-            "previous-prompt" | "next-prompt" => {
-                if let Some(p) = self.active_pane() {
-                    p.prompt(name == "previous-prompt");
-                }
-            }
-            "select-output" | "copy-output" => {
-                if let Some(p) = self.active_pane() {
-                    p.select_output(None, name == "copy-output");
                 }
             }
             "sidebar" => self.split.set_show_sidebar(!self.split.shows_sidebar()),
@@ -318,15 +231,6 @@ impl Ui {
                     % ids.len();
                 self.jump_to_pane(ids[next]);
             }
-            "zoom-in" | "zoom-out" | "zoom-reset" => {
-                if let Some(p) = self.active_pane() {
-                    p.zoom(match name {
-                        "zoom-in" => 1.0,
-                        "zoom-out" => -1.0,
-                        _ => 0.0,
-                    });
-                }
-            }
             "preferences" => self.preferences(),
             "shortcuts" => self.shortcuts(),
             "rename" => self.rename_tab(self.active.get().unwrap()),
@@ -340,7 +244,27 @@ impl Ui {
             }
             "quit" => self.request_quit(),
             "about" => self.about(),
-            _ => (),
+            _ => {
+                let Some(pane) = self.active_pane() else {
+                    return;
+                };
+                match name {
+                    "split-right" | "split-down" => self.split_pane(pane.id, name == "split-down"),
+                    "close" => self.request_close(pane.id),
+                    "select-all" => pane.select_all(),
+                    "copy" => pane.copy(),
+                    "paste" => pane.paste(),
+                    "clear-screen" => pane.clear_screen(),
+                    "previous-prompt" | "next-prompt" => pane.prompt(name == "previous-prompt"),
+                    "select-output" | "copy-output" => {
+                        pane.select_output(None, name == "copy-output")
+                    }
+                    "zoom-in" => pane.zoom(1.0),
+                    "zoom-out" => pane.zoom(-1.0),
+                    "zoom-reset" => pane.zoom(0.0),
+                    _ => (),
+                }
+            }
         }
     }
     pub(super) fn reset_tab_name(self: &Rc<Self>, id: TabRef) {
@@ -352,14 +276,7 @@ impl Ui {
         {
             return;
         }
-        self.command(
-            Command::Tab(TabCommand::ResetName { tab: id }),
-            |ui, result| {
-                if let Err(error) = result {
-                    ui.message(&error.to_string());
-                }
-            },
-        );
+        self.run_command(Command::Tab(TabCommand::ResetName { tab: id }));
     }
 }
 

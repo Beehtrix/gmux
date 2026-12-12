@@ -130,7 +130,6 @@ pub struct Terminal {
     renderer: RefCell<Renderer>,
     bidi: RefCell<BidiLayout>,
     cursor: Rc<cursor::Cursor>,
-    text_blink: Rc<text_blink::TextBlink>,
     render_font: RefCell<Option<(pango::FontDescription, pango::Context, u32)>>,
     im: gtk::IMMulticontext,
     password_input: ValueCell<bool>,
@@ -144,7 +143,6 @@ mod cursor;
 mod input;
 mod keyboard;
 mod links;
-mod text_blink;
 pub(crate) use input::KeyboardState;
 use keyboard::mods;
 
@@ -299,7 +297,6 @@ impl Terminal {
                 eprintln!("{error}");
             }
         });
-        let text_blink = text_blink::TextBlink::new(&area);
         let terminal = Rc::new(Self {
             id,
             root,
@@ -345,7 +342,6 @@ impl Terminal {
             renderer: RefCell::new(Renderer::new()),
             bidi: RefCell::default(),
             cursor,
-            text_blink,
             render_font: RefCell::new(None),
             im,
             password_input: ValueCell::new(false),
@@ -853,11 +849,11 @@ impl Terminal {
             "width": self.area.width(), "height": self.area.height(),
             "cols": cols, "rows": rows, "cell_width": cw, "cell_height": ch,
             "title_bar_visible": self.title_bar.is_visible(), "cursor_style": frame.cursor_style,
-            "cursor_blink": frame.cursor_blink, "cursor_blink_running": self.cursor.running(),
+            "cursor_blink": frame.cursor_blink, "cursor_blink_running": self.cursor.caret.running(),
             "cursor_password_input": frame.cursor_password_input,
-            "cursor_phase_visible": self.cursor.visible(), "mouse_shape": frame.mouse_shape,
-            "text_blink_running": self.text_blink.running(),
-            "text_blink_phase_visible": self.text_blink.visible(),
+            "cursor_phase_visible": self.cursor.caret.visible(), "mouse_shape": frame.mouse_shape,
+            "text_blink_running": self.cursor.text.running(),
+            "text_blink_phase_visible": self.cursor.text.visible(),
             "pointer_name": self.area.cursor().and_then(|cursor| cursor.name()).map(|name| name.to_string()),
             "scale": scale, "origin": [origin.0, origin.1], "focused": self.area.has_focus(),
             "scrollback": session.snapshot().frame.scrollback,
@@ -1095,7 +1091,7 @@ impl Terminal {
         });
         let scene = Scene {
             frame: Frame {
-                cursor_visible: e.frame.cursor_visible * u8::from(self.cursor.visible()),
+                cursor_visible: e.frame.cursor_visible * u8::from(self.cursor.caret.visible()),
                 ..e.frame
             },
             cells: e.cells,
@@ -1112,7 +1108,7 @@ impl Terminal {
             matches,
             focused: self.area.has_focus(),
             exited,
-            text_blink_visible: self.text_blink.visible(),
+            text_blink_visible: self.cursor.text.visible(),
         };
         let stats = {
             let mut renderer = self.renderer.borrow_mut();
@@ -1127,7 +1123,7 @@ impl Terminal {
             renderer.set_glyphs(e.glyphs);
             draw(&mut renderer, &scene, &font, &context)
         };
-        self.text_blink.update(stats.blinking_rows != 0 && !exited);
+        self.cursor.update_text(stats.blinking_rows != 0 && !exited);
         // This span is already painted. Refresh pointer state below without
         // scheduling another frame just because the displayed map changed.
         self.link_hover.set(scene.hovered_link);

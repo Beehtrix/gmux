@@ -1,28 +1,16 @@
 #!/usr/bin/env python3
 """Check native SGR blink and rendition through local/remote viewports and history."""
-import os
-from pathlib import Path
 import subprocess
 
 from cargo_test_support import cargo_binary
 from progress_test_support import ProgressProbe
 from stream_test_support import Client
-from test_support import AppFixture, scenario, wait_for
+from test_support import AppFixture, native_check, scenario
 
-root = Path(__file__).resolve().parent.parent
-artifacts = root / "artifacts"
-artifacts.mkdir(exist_ok=True)
-prefix = Path(os.environ.get("GHOSTTY_PREFIX", root / ".deps/ghostty"))
-check = artifacts / "text-blink-check"
-subprocess.run(["cc", "-O2", "-std=c11", f"-I{prefix}/include", str(root / "scripts/text-blink-check.c"),
-                f"-L{prefix}/lib", f"-Wl,-rpath,{prefix}/lib", "-lghostty-vt", "-o", str(check)], check=True)
-subprocess.run([str(check)], check=True)
+native_check("text-blink-check")
 
 with AppFixture(prefix="gmux-text-blink-") as fixture:
-    fixture.rpc("connection-edit", connection="local", remote_access=dict(
-        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    fixture.start(cargo_binary("gmux"), "serve", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    address = wait_for(lambda: fixture.rpc("status")["bound_address"])
+    address = fixture.start_server(cargo_binary("gmux"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pane = fixture.rpc("new", directory=str(fixture.path))["pane"]
     probe = ProgressProbe(fixture, pane)
     peers = [Client(fixture, pane), Client(fixture, pane, address=address)]

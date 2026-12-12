@@ -13,7 +13,7 @@ from gi.repository import Atspi
 from cargo_test_support import cargo_binary
 from progress_test_support import ProgressProbe
 from stream_test_support import Client
-from test_support import AccessibilityFixture, AppFixture, descendants, scenario, wait_accessible, wait_for
+from test_support import AccessibilityFixture, AppFixture, create_tab_when_connected, descendants, scenario, wait_accessible, wait_for
 from wayland_test_support import ensure_wayland_session
 
 ensure_wayland_session()
@@ -35,7 +35,7 @@ with (artifacts / "program-status-ui.log").open("w") as log, AccessibilityFixtur
         assert result.returncode == 0, result.stderr
         (artifacts / "program-status-ui-sizes.json").write_text(result.stdout)
     app = fixture.start_app(cargo_binary("gmux-gtk"), stdout=log, stderr=log)
-    created = fixture.rpc("new", name="Status source", directory=str(fixture.path))
+    created = create_tab_when_connected(fixture.env["GMUX_SOCKET"], name="Status source", directory=str(fixture.path))
     pane = created["pane"]
     probe = ProgressProbe(fixture, pane)
     second = fixture.rpc("split", pane=pane)["pane"]

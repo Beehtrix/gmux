@@ -8,39 +8,10 @@ use gmux_protocol::{
     model::{DaemonId, ExecutionTab, MachineKind, PaneTree},
     transport::Packet,
 };
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    collections::HashMap,
-    hint::black_box,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
-    time::Instant,
-};
+use std::{collections::HashMap, hint::black_box, time::Instant};
 
-struct Counted;
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-#[global_allocator]
-static ALLOCATOR: Counted = Counted;
-unsafe impl GlobalAlloc for Counted {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        BYTES.fetch_add(layout.size(), Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        BYTES.fetch_add(layout.size(), Relaxed);
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Relaxed);
-        BYTES.fetch_add(size, Relaxed);
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-}
+#[path = "support/allocations.rs"]
+mod allocations;
 
 fn tree(first: u64) -> PaneTree {
     PaneTree::Split {
@@ -61,8 +32,7 @@ fn tree(first: u64) -> PaneTree {
 fn measure_decode(bytes: &[u8], typed: bool) -> anyhow::Result<serde_json::Value> {
     let iterations = 2_000;
     let mut timings = Vec::with_capacity(iterations);
-    ALLOCATIONS.store(0, Relaxed);
-    BYTES.store(0, Relaxed);
+    allocations::reset();
     for _ in 0..iterations {
         let began = Instant::now();
         if typed {
@@ -76,8 +46,7 @@ fn measure_decode(bytes: &[u8], typed: bool) -> anyhow::Result<serde_json::Value
         }
         timings.push(began.elapsed().as_nanos());
     }
-    let allocations = ALLOCATIONS.load(Relaxed) / iterations;
-    let allocated_bytes = BYTES.load(Relaxed) / iterations;
+    let (allocations, allocated_bytes) = allocations::per_iteration(iterations);
     timings.sort_unstable();
     Ok(serde_json::json!({
         "allocations": allocations, "allocated_bytes": allocated_bytes,
@@ -121,15 +90,13 @@ fn run(tabs: u64, checkpoints: bool) -> anyhow::Result<serde_json::Value> {
     let iterations = 10_000;
     drop(black_box(saved.snapshot()));
     let mut timings = Vec::with_capacity(iterations);
-    ALLOCATIONS.store(0, Relaxed);
-    BYTES.store(0, Relaxed);
+    allocations::reset();
     for _ in 0..iterations {
         let began = Instant::now();
         drop(black_box(black_box(&saved).snapshot()));
         timings.push(began.elapsed().as_nanos());
     }
-    let allocations = ALLOCATIONS.load(Relaxed) / iterations;
-    let allocated_bytes = BYTES.load(Relaxed) / iterations;
+    let (allocations, allocated_bytes) = allocations::per_iteration(iterations);
     timings.sort_unstable();
     let packet = Packet::Execution(CommandReply {
         daemon: DaemonId::from_bytes([1; 16]),
