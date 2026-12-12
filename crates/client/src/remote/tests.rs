@@ -224,6 +224,26 @@ fn heartbeat_probes_can_be_interleaved_with_paste_chunks() {
     assert_eq!(received, text);
 }
 
+pub(super) fn command_queue(
+    capacity: usize,
+) -> (
+    Rc<Connection>,
+    tokio::sync::mpsc::Receiver<Queued>,
+    UnixStream,
+) {
+    let (socket, peer) = UnixStream::pair().unwrap();
+    let (commands, receiver) = tokio::sync::mpsc::channel(capacity);
+    let connection = Rc::new(Connection {
+        clipboard_epochs: Default::default(),
+        pastes: Default::default(),
+        commands,
+        task: None,
+        pending_bytes: Arc::new(AtomicUsize::new(0)),
+        socket: socket.into(),
+    });
+    (connection, receiver, peer)
+}
+
 pub(super) fn request(value: Value) -> StreamRequest {
     serde_json::from_value(value).unwrap()
 }
@@ -242,24 +262,8 @@ pub(super) fn wire(queued: Queued) -> Value {
 
 #[test]
 fn outgoing_capacity_is_shared_and_failed_or_canceled_work_releases_it() {
-    let make = || {
-        let (socket, peer) = UnixStream::pair().unwrap();
-        let (commands, queue) = tokio::sync::mpsc::channel(16);
-        (
-            Connection {
-                commands,
-                task: None,
-                pending_bytes: Arc::new(AtomicUsize::new(0)),
-                socket: socket.into(),
-                clipboard_epochs: Default::default(),
-                pastes: Default::default(),
-            },
-            queue,
-            peer,
-        )
-    };
-    let (a, mut aq, _ap) = make();
-    let (b, bq, _bp) = make();
+    let (a, mut aq, _ap) = command_queue(16);
+    let (b, bq, _bp) = command_queue(16);
     let item = || Outgoing::Command(Vec::with_capacity(1024));
     let bytes = item().retained_bytes();
     let budget = Arc::new(tokio::sync::Semaphore::new(bytes * 2));
@@ -283,16 +287,7 @@ fn outgoing_capacity_is_shared_and_failed_or_canceled_work_releases_it() {
 
 #[test]
 fn bulk_input_leaves_queue_slots_for_keys_and_control() {
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut queue) = tokio::sync::mpsc::channel(16);
-    let connection = Connection {
-        commands,
-        task: None,
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-        socket: socket.into(),
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-    };
+    let (connection, mut queue, _peer) = command_queue(16);
     for _ in 0..14 {
         connection
             .enqueue(Outgoing::Command(vec![b'x'; 40 * 1024]))
@@ -347,16 +342,7 @@ fn large_pastes_use_bounded_utf8_chunks_and_preserve_operation_options() {
 
 #[test]
 fn paste_queue_limits_count_bytes_and_failed_enqueues_release_the_reservation() {
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(2);
-    let connection = Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    };
+    let (connection, mut receiver, _peer) = command_queue(2);
     let paste = || request(json!({"method":"paste","text":"x".repeat(transport::MAX_PASTE)}));
     connection.send(paste()).unwrap();
     connection.send(paste()).unwrap();
@@ -393,16 +379,7 @@ fn paste_queue_limits_count_bytes_and_failed_enqueues_release_the_reservation() 
 #[test]
 fn aborting_a_blocked_write_releases_in_flight_and_queued_byte_reservations() {
     use tokio::io::AsyncReadExt;
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut queue) = tokio::sync::mpsc::channel(2);
-    let connection = Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    };
+    let (connection, mut queue, _peer) = command_queue(2);
     for _ in 0..2 {
         connection
             .send(request(
@@ -443,16 +420,7 @@ fn aborting_a_blocked_write_releases_in_flight_and_queued_byte_reservations() {
 
 #[test]
 fn oversized_commands_fail_before_enqueue_and_leave_later_input_usable() {
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(2);
-    let connection = Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    };
+    let (connection, mut receiver, _peer) = command_queue(2);
     for command in [
         json!({"method":"find","query":"\u{1}".repeat(200_000)}),
         json!({"method":"input","bytes":vec![255u8; 300_000]}),
@@ -481,16 +449,7 @@ fn oversized_commands_fail_before_enqueue_and_leave_later_input_usable() {
 
 #[test]
 fn ordinary_commands_share_the_outgoing_byte_budget_with_pastes() {
-    let (socket, _peer) = UnixStream::pair().unwrap();
-    let (commands, mut receiver) = tokio::sync::mpsc::channel(16);
-    let connection = Connection {
-        clipboard_epochs: Default::default(),
-        pastes: Default::default(),
-        commands,
-        task: None,
-        socket: socket.into(),
-        pending_bytes: Arc::new(AtomicUsize::new(0)),
-    };
+    let (connection, mut receiver, _peer) = command_queue(16);
     connection
         .send(request(
             json!({"method":"paste","text":"x".repeat(transport::MAX_PASTE)}),

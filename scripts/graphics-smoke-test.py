@@ -11,7 +11,7 @@ import zlib
 
 from cargo_test_support import cargo_binary
 from clipboard_test_support import ReadProbe
-from graphics_test_support import command, graphics
+from graphics_test_support import command, graphics, start_probe
 from stream_test_support import Client
 from test_support import AppFixture, DelayedViewport, assert_stays, scenario, wait_for
 
@@ -36,40 +36,12 @@ def png_image(width, height, pixel):
 
 def start_daemon(fixture):
     fixture.env.pop("GMUX_KITTY_LOCAL_TRANSFERS", None)
-    fixture.rpc("connection-edit", connection="local", remote_access=dict(
-        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    fixture.start(cargo_binary("gmux"), "serve", stdout=subprocess.DEVNULL)
-    return wait_for(lambda: fixture.rpc("status")["bound_address"])
+    return fixture.start_server(cargo_binary("gmux"), stdout=subprocess.DEVNULL)
 
 
 def image_pane(fixture, address, stack):
     pane = fixture.rpc("new", directory=str(fixture.path))["pane"]
-    probe = fixture.path / "graphics.py"
-    probe.write_text(r'''
-import os, select, time, tty
-from pathlib import Path
-
-tty.setraw(0)
-os.write(1, b"\x1b]2;GRAPHICS_READY\x07")
-number = 0
-while True:
-    request = Path(f"request-{number}")
-    if not request.exists():
-        time.sleep(.005)
-        continue
-    os.write(1, request.read_bytes())
-    reply = bytearray()
-    while not reply.endswith(b"c"):
-        if not select.select([0], [], [], 3)[0]:
-            raise TimeoutError(reply)
-        reply.extend(os.read(0, 4096))
-    temporary = Path("response.tmp")
-    temporary.write_bytes(reply)
-    temporary.replace(f"response-{number}")
-    number += 1
-''')
-    fixture.rpc("send", pane=pane, enter=True, text=shlex.join([sys.executable, str(probe)]))
-    wait_for(lambda: fixture.rpc("_metadata", pane=pane)["meta"]["title"] == "GRAPHICS_READY")
+    exchange = start_probe(fixture, pane, "GRAPHICS")
     local = Client(fixture, pane)
     remote = Client(fixture, pane, address=address)
     peers = [local, remote]
@@ -77,20 +49,6 @@ while True:
         stack.callback(peer.close)
         peer.send("resize", cols=12, rows=4, cw=8, ch=16)
         peer.until(lambda h: h.get("frame") and h["frame"]["cols"] == 12)
-
-    number = 0
-
-    def exchange(data, reply=b""):
-        nonlocal number
-        title = f"GRAPHICS_{number}"
-        before = fixture.path / "request.tmp"
-        before.write_bytes(data + f"\x1b]2;{title}\x07\x1b[c".encode())
-        before.replace(fixture.path / f"request-{number}")
-        response = fixture.path / f"response-{number}"
-        wait_for(response.exists)
-        assert response.read_bytes().startswith(reply + b"\x1b[?"), response.read_bytes()
-        number += 1
-        return title
 
     local.send("focused", active=True)
     local.barrier("size-owner")

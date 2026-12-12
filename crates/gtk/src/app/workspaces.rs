@@ -355,17 +355,10 @@ impl Ui {
         self.apply_filter(self.filter.get());
     }
     pub(super) fn assign_tab(self: &Rc<Self>, id: TabRef, workspace: Option<u64>) {
-        self.command(
-            Command::Move {
-                tab: Some(id),
-                workspace,
-            },
-            |ui, result| {
-                if let Err(e) = result {
-                    ui.message(&e.to_string());
-                }
-            },
-        );
+        self.run_command(Command::Move {
+            tab: Some(id),
+            workspace,
+        });
     }
     pub(super) fn workspace_editor(self: &Rc<Self>, id: Option<u64>) {
         self.workspace_editor_with_tab(id, None);
@@ -706,56 +699,5 @@ impl Ui {
         controls.refresh(self);
         controls.dialog.present(Some(&self.window));
         *self.workspaces_dialog.borrow_mut() = Some(controls);
-    }
-    pub(super) fn request_close_tab(self: &Rc<Self>, id: TabRef) {
-        let panes: Vec<_> = self
-            .tabs
-            .borrow()
-            .iter()
-            .find(|t| t.id == id)
-            .map(|t| t.panes.keys().copied().collect())
-            .unwrap_or_default();
-        if panes.is_empty() {
-            return;
-        }
-        self.request_busy(
-            InternalRequest::Busy { panes },
-            move |ui, result| match result {
-                Ok(busy) => ui.confirm_close_tab(id, busy),
-                Err(e) => ui.message(&e.to_string()),
-            },
-        );
-    }
-    fn confirm_close_tab(self: &Rc<Self>, id: TabRef, busy: bool) {
-        let close = move |ui: &Rc<Self>| {
-            ui.command(
-                Command::Tab(TabCommand::CloseTab { tab: id }),
-                |ui, result| {
-                    if let Err(e) = result {
-                        ui.message(&e.to_string());
-                    }
-                },
-            );
-        };
-        if !busy {
-            close(self);
-            return;
-        }
-        let dialog = adw::AlertDialog::builder()
-            .heading("Close Tab?")
-            .body("Closing this tab will stop the processes in all its panes")
-            .build();
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("close", "Close Tab");
-        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(Some("close"), move |_, _| {
-            if let Some(ui) = weak.upgrade() {
-                close(&ui);
-            }
-        });
-        dialog.present(Some(&self.window));
     }
 }

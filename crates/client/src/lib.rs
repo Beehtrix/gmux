@@ -1,5 +1,7 @@
 //! Daemon connections, retries, terminal caches, and bounded input/output queues.
 //! Linux is currently supported; Platform helpers live in `unix` and `gmux-platform`.
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod connection;
 pub mod connections;
 mod incoming;

@@ -463,62 +463,6 @@ impl TabCommand {
     }
 }
 
-impl PaneRequest {
-    pub fn into_execution(
-        self,
-        mut resolve_pane: impl FnMut(Option<u64>) -> anyhow::Result<u64>,
-    ) -> anyhow::Result<ExecutionRequest> {
-        Ok(match self {
-            Self::Metadata { pane } => ExecutionRequest::Metadata {
-                pane: resolve_pane(pane)?,
-            },
-            Self::CommandOutput {
-                pane,
-                point,
-                formats,
-            } => ExecutionRequest::CommandOutput {
-                pane: resolve_pane(pane)?,
-                point,
-                formats,
-            },
-            Self::Links { pane } => ExecutionRequest::Links {
-                pane: resolve_pane(pane)?,
-            },
-            Self::Read {
-                pane,
-                ansi,
-                start,
-                end,
-            } => ExecutionRequest::Read {
-                ansi,
-                start,
-                end,
-                pane: resolve_pane(pane)?,
-            },
-            Self::Send {
-                pane,
-                text,
-                paste,
-                enter,
-            } => ExecutionRequest::Send {
-                pane: resolve_pane(pane)?,
-                text,
-                paste,
-                enter,
-            },
-            Self::Notify {
-                pane,
-                title,
-                message,
-            } => ExecutionRequest::Notify {
-                pane: resolve_pane(pane)?,
-                title,
-                message,
-            },
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

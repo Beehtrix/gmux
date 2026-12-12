@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
 """Check atomic OSC 8 maps through daemon streams, independent views and reconnect."""
-import os
 from pathlib import Path
 import shlex
 import subprocess
 
 from cargo_test_support import cargo_binary
 from stream_test_support import Client
-from test_support import AppFixture, scenario, wait_for
+from test_support import AppFixture, native_check, scenario, wait_for
 
 root = Path(__file__).resolve().parent.parent
-artifacts = root / "artifacts"
-artifacts.mkdir(exist_ok=True)
-prefix = Path(os.environ.get("GHOSTTY_PREFIX", root / ".deps/ghostty"))
-check = artifacts / "hyperlink-check"
-subprocess.run(["cc", "-O2", "-std=c11", '-DGMUX_VERSION="test"', f"-I{prefix}/include", str(root / "scripts/hyperlink-check.c"),
-                f"-L{prefix}/lib", f"-Wl,-rpath,{prefix}/lib", "-lghostty-vt", "-o", str(check)], check=True)
-subprocess.run([str(check)], check=True)
+native_check("hyperlink-check", '-DGMUX_VERSION="test"')
 
 with AppFixture(prefix="gmux-hyperlinks-") as fixture:
     control = fixture.path / "control"

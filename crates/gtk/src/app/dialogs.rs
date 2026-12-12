@@ -3,49 +3,30 @@ use super::*;
 
 impl Ui {
     pub(super) fn request_close(self: &Rc<Self>, id: PaneRef) {
-        self.request_busy(
-            InternalRequest::Busy { panes: vec![id] },
-            move |ui, result| match result {
-                Ok(busy) => ui.confirm_close(id, busy),
-                Err(e) => ui.message(&e.to_string()),
-            },
+        self.confirm_if_busy(
+            vec![id],
+            "Close Pane",
+            "Closing this pane will stop its running processes",
+            move |ui| ui.run_command(Command::Tab(TabCommand::Close { pane: Some(id) })),
         );
     }
-    pub(super) fn confirm_close(self: &Rc<Self>, id: PaneRef, busy: bool) {
-        if !busy {
-            self.command(
-                Command::Tab(TabCommand::Close { pane: Some(id) }),
-                |ui, result| {
-                    if let Err(e) = result {
-                        ui.message(&e.to_string());
-                    }
-                },
-            );
+    pub(super) fn request_close_tab(self: &Rc<Self>, id: TabRef) {
+        let panes: Vec<_> = self
+            .tabs
+            .borrow()
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.panes.keys().copied().collect())
+            .unwrap_or_default();
+        if panes.is_empty() {
             return;
         }
-        let dialog = adw::AlertDialog::builder()
-            .heading("Close Pane?")
-            .body("Closing this pane will stop its running processes")
-            .build();
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("close", "Close Pane");
-        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
-        dialog.set_default_response(Some("cancel"));
-        dialog.set_close_response("cancel");
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(Some("close"), move |_, _| {
-            if let Some(ui) = weak.upgrade() {
-                ui.command(
-                    Command::Tab(TabCommand::Close { pane: Some(id) }),
-                    |ui, result| {
-                        if let Err(e) = result {
-                            ui.message(&e.to_string());
-                        }
-                    },
-                );
-            }
-        });
-        dialog.present(Some(&self.window));
+        self.confirm_if_busy(
+            panes,
+            "Close Tab",
+            "Closing this tab will stop the processes in all its panes",
+            move |ui| ui.run_command(Command::Tab(TabCommand::CloseTab { tab: id })),
+        );
     }
     pub(super) fn request_quit(self: &Rc<Self>) {
         let local_connected = {
@@ -66,33 +47,47 @@ impl Ui {
             .filter(|t| self.sessions.borrow().is_local(t.id))
             .flat_map(|t| t.panes.keys().copied())
             .collect();
-        if panes.is_empty() {
-            self.confirm_quit(false);
-            return;
-        }
-        self.request_busy(InternalRequest::Busy { panes }, |ui, result| match result {
-            Ok(busy) => ui.confirm_quit(busy),
-            Err(e) => ui.message(&e.to_string()),
-        });
+        self.confirm_if_busy(
+            panes,
+            "Quit Gmux",
+            "The local daemon and all of its terminals will stop, including terminals used by other clients. Remote terminals will keep running",
+            Self::stop_daemon,
+        );
     }
-    pub(super) fn confirm_quit(self: &Rc<Self>, busy: bool) {
-        if !busy {
-            self.stop_daemon();
-            return;
+
+    fn confirm_if_busy(
+        self: &Rc<Self>,
+        panes: Vec<PaneRef>,
+        label: &'static str,
+        body: &'static str,
+        proceed: impl Fn(&Rc<Self>) + 'static,
+    ) {
+        if panes.is_empty() {
+            return proceed(self);
         }
-        let dialog = adw::AlertDialog::builder().heading("Quit Gmux?").body("The local daemon and all of its terminals will stop, including terminals used by other clients. Remote terminals will keep running").build();
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("quit", "Quit Gmux");
-        dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
-        dialog.set_close_response("cancel");
-        dialog.set_default_response(Some("cancel"));
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(Some("quit"), move |_, _| {
-            if let Some(ui) = weak.upgrade() {
-                ui.stop_daemon();
+        self.request_busy(InternalRequest::Busy { panes }, move |ui, result| {
+            match result {
+                Err(error) => return ui.message(&error.to_string()),
+                Ok(false) => return proceed(ui),
+                Ok(true) => {}
             }
+            let dialog = adw::AlertDialog::builder()
+                .heading(format!("{label}?"))
+                .body(body)
+                .build();
+            dialog.add_response("cancel", "Cancel");
+            dialog.add_response("confirm", label);
+            dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let weak = Rc::downgrade(ui);
+            dialog.connect_response(Some("confirm"), move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    proceed(&ui);
+                }
+            });
+            dialog.present(Some(&ui.window));
         });
-        dialog.present(Some(&self.window));
     }
     pub(super) fn stop_daemon(self: &Rc<Self>) {
         self.save_session();
@@ -154,15 +149,8 @@ impl Ui {
             .content_height(150)
             .build();
         let view = adw::ToolbarView::new();
-        let header = adw::HeaderBar::new();
-        header.set_show_start_title_buttons(false);
-        header.set_show_end_title_buttons(false);
-        let cancel = gtk::Button::with_label("Cancel");
-        let rename = gtk::Button::with_label("Rename");
-        rename.add_css_class("suggested-action");
+        let (header, rename) = management::editor_header(&dialog, "Rename");
         rename.set_sensitive(!entry.text().trim().is_empty());
-        header.pack_start(&cancel);
-        header.pack_end(&rename);
         view.add_top_bar(&header);
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -176,12 +164,6 @@ impl Ui {
         dialog.set_child(Some(&view));
         dialog.set_default_widget(Some(&rename));
         dialog.set_focus(Some(&entry));
-        let close = dialog.downgrade();
-        cancel.connect_clicked(move |_| {
-            if let Some(dialog) = close.upgrade() {
-                dialog.close();
-            }
-        });
         let button = rename.downgrade();
         entry.connect_changed(move |entry| {
             if let Some(button) = button.upgrade() {
@@ -394,20 +376,13 @@ impl Ui {
                 entry.announce(message, gtk::AccessibleAnnouncementPriority::Medium);
             }
         });
-        let d = dialog.downgrade();
-        let weak = Rc::downgrade(self);
         let activate_list = list.clone();
         search.connect_activate(move |_| {
             if let Some(row) = activate_list
                 .selected_row()
                 .filter(|row| row.is_sensitive())
             {
-                if let Some(dialog) = d.upgrade() {
-                    dialog.close();
-                }
-                if let Some(ui) = weak.upgrade() {
-                    ui.action(&row.widget_name());
-                }
+                row.emit_activate();
             }
         });
         let keys = gtk::EventControllerKey::new();

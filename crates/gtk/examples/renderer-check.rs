@@ -3,25 +3,15 @@ mod cursor {
     include!("../src/terminal/cursor.rs");
 
     // Native-only observation, without counters or extra state in the client.
-    pub(super) fn source_id(cursor: &Cursor) -> Option<u32> {
+    pub(super) fn source_id(cursor: &Phase) -> Option<u32> {
         cursor.source.borrow().as_ref().map(glib::SourceId::as_raw)
     }
 
     pub(super) fn timing(cursor: &Cursor) -> (Instant, i64) {
-        let source = cursor.source.borrow();
-        let source = glib::MainContext::default()
-            .find_source_by_id(source.as_ref().unwrap())
-            .unwrap();
-        (cursor.deadline.get(), source.ready_time())
+        (cursor.deadline.get(), ready_time(&cursor.caret))
     }
-}
-mod text_blink {
-    include!("../src/terminal/text_blink.rs");
 
-    pub(super) fn source_id(blink: &TextBlink) -> Option<u32> {
-        blink.source.borrow().as_ref().map(glib::SourceId::as_raw)
-    }
-    pub(super) fn ready_time(blink: &TextBlink) -> i64 {
+    pub(super) fn ready_time(blink: &Phase) -> i64 {
         let source = blink.source.borrow();
         glib::MainContext::default()
             .find_source_by_id(source.as_ref().unwrap())
@@ -743,8 +733,7 @@ fn validate_cursor_lifecycle(output: &Path) {
     let defaults = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let observed = defaults.clone();
     let cursor = cursor::Cursor::new(&area, move |blink| observed.borrow_mut().push(blink));
-    let text_blink = text_blink::TextBlink::new(&area);
-    assert!(!text_blink.running() && text_blink.visible());
+    assert!(!cursor.text.running() && cursor.text.visible());
     let mut frame = Frame {
         cols: 80,
         rows: 24,
@@ -759,7 +748,7 @@ fn validate_cursor_lifecycle(output: &Path) {
         Some("default"),
         "First viewport must apply explicit OSC 22 default"
     );
-    assert!(!cursor.running());
+    assert!(!cursor.caret.running());
     let other = gtk::DrawingArea::builder()
         .focusable(true)
         .content_width(200)
@@ -776,49 +765,49 @@ fn validate_cursor_lifecycle(output: &Path) {
         .build();
     area.grab_focus();
     activate(&window, [60, 120, 180]);
-    wait(|| cursor.running());
+    wait(|| cursor.caret.running());
     assert!(
-        !text_blink.running(),
+        !cursor.text.running(),
         "Ordinary text must not schedule animation"
     );
     let animations = settings.is_gtk_enable_animations();
     settings.set_gtk_enable_animations(true);
-    text_blink.update(true);
-    wait(|| !text_blink.visible());
-    let source = text_blink::source_id(&text_blink);
-    let ready = text_blink::ready_time(&text_blink);
+    cursor.update_text(true);
+    wait(|| !cursor.text.visible());
+    let source = cursor::source_id(&cursor.text);
+    let ready = cursor::ready_time(&cursor.text);
     for _ in 0..1000 {
-        text_blink.update(true);
+        cursor.update_text(true);
         cursor.restart();
     }
-    assert_eq!(text_blink::source_id(&text_blink), source);
-    assert_eq!(text_blink::ready_time(&text_blink), ready);
+    assert_eq!(cursor::source_id(&cursor.text), source);
+    assert_eq!(cursor::ready_time(&cursor.text), ready);
     settings.set_gtk_enable_animations(false);
-    assert!(!text_blink.running() && text_blink.visible());
+    assert!(!cursor.text.running() && cursor.text.visible());
     assert!(
-        cursor.running(),
+        cursor.caret.running(),
         "Text animation preferences must preserve cursor behavior"
     );
     settings.set_gtk_enable_animations(true);
-    assert!(text_blink.running());
-    wait(|| !text_blink.visible());
-    text_blink.update(false);
-    assert!(!text_blink.running() && text_blink.visible());
-    text_blink.update(true);
-    wait(|| !cursor.visible());
+    assert!(cursor.text.running());
+    wait(|| !cursor.text.visible());
+    cursor.update_text(false);
+    assert!(!cursor.text.running() && cursor.text.visible());
+    cursor.update_text(true);
+    wait(|| !cursor.caret.visible());
     // Text input must restart blinking even with identical terminal coordinates.
     cursor.restart();
-    assert!(cursor.visible() && cursor.running());
+    assert!(cursor.caret.visible() && cursor.caret.running());
     // Leave the original source pending while activity resets the deadline.
     // Holding the main loop also covers an overdue source after a scheduling
     // delay. Observe the first hidden phase instead of sampling a narrow window.
     cursor.restart();
     std::thread::sleep(Duration::from_millis(80));
-    let pending = cursor::source_id(&cursor);
+    let pending = cursor::source_id(&cursor.caret);
     let activity = Instant::now();
     cursor.restart();
-    assert_eq!(cursor::source_id(&cursor), pending);
-    wait(|| !cursor.visible());
+    assert_eq!(cursor::source_id(&cursor.caret), pending);
+    wait(|| !cursor.caret.visible());
     assert!(
         activity.elapsed() >= Duration::from_millis(100),
         "Blink hid before the full new half-cycle"
@@ -826,13 +815,13 @@ fn validate_cursor_lifecycle(output: &Path) {
 
     // Key input and its echoed cursor update reuse the same pending source.
     cursor.restart();
-    let pending = cursor::source_id(&cursor);
+    let pending = cursor::source_id(&cursor.caret);
     for index in 0..1000 {
         cursor.restart();
         frame.cursor_x = (index % 70) as u16;
         cursor.update(frame, false);
         assert_eq!(
-            cursor::source_id(&cursor),
+            cursor::source_id(&cursor.caret),
             pending,
             "Input replaced a pending source"
         );
@@ -846,7 +835,7 @@ fn validate_cursor_lifecycle(output: &Path) {
     frame.scrollback.total = 100;
     frame.mouse_shape = mouse_shape::POINTER;
     cursor.update(frame, false);
-    assert_eq!(cursor::source_id(&cursor), pending);
+    assert_eq!(cursor::source_id(&cursor.caret), pending);
     assert_eq!(cursor::timing(&cursor), timing);
     assert_eq!(area.cursor().unwrap().name().as_deref(), Some("pointer"));
     cursor.set_link_hover(true);
@@ -879,14 +868,14 @@ fn validate_cursor_lifecycle(output: &Path) {
         );
         assert!(
             (before.1 + micros..=after.1 + micros + 1000)
-                .contains(&text_blink::ready_time(&text_blink)),
+                .contains(&cursor::ready_time(&cursor.text)),
             "Timing preference did not reschedule text blinking"
         );
-        assert!(text_blink.visible());
-        assert!(cursor.visible());
+        assert!(cursor.text.visible());
+        assert!(cursor.caret.visible());
     }
     let lengthened_deadline = cursor::timing(&cursor).0;
-    wait(|| !cursor.visible());
+    wait(|| !cursor.caret.visible());
     assert!(Instant::now() >= lengthened_deadline);
     settings.set_gtk_cursor_blink_timeout(20);
     settings.set_gtk_cursor_blink_timeout(10);
@@ -906,12 +895,12 @@ fn validate_cursor_lifecycle(output: &Path) {
     .unwrap();
     if minimum <= 0 {
         settings.set_gtk_cursor_blink_timeout(0);
-        assert!(!cursor.running());
+        assert!(!cursor.caret.running());
         assert_eq!(*defaults.borrow(), [false]);
     }
     settings.set_gtk_cursor_blink(false);
-    assert!(!cursor.running());
-    assert!(!text_blink.running() && text_blink.visible());
+    assert!(!cursor.caret.running());
+    assert!(!cursor.text.running() && cursor.text.visible());
     settings.set_gtk_cursor_blink_time(400);
     assert_eq!(*defaults.borrow(), [false]);
     settings.set_gtk_cursor_blink_timeout(10);
@@ -922,29 +911,29 @@ fn validate_cursor_lifecycle(output: &Path) {
 
     frame.cursor_blink = 0;
     cursor.update(frame, false);
-    assert!(cursor.visible() && !cursor.running());
+    assert!(cursor.caret.visible() && !cursor.caret.running());
     frame.cursor_blink = 1;
     frame.cursor_visible = 0;
     cursor.update(frame, false);
-    assert!(!cursor.running());
+    assert!(!cursor.caret.running());
     frame.cursor_visible = 1;
     cursor.update(frame, false);
-    assert!(cursor.running());
+    assert!(cursor.caret.running());
     other.grab_focus();
-    wait(|| !cursor.running());
-    assert!(cursor.visible());
+    wait(|| !cursor.caret.running());
+    assert!(cursor.caret.visible());
     assert!(
-        text_blink.running(),
+        cursor.text.running(),
         "Visible text is independent of pane focus"
     );
     area.grab_focus();
-    wait(|| cursor.running());
+    wait(|| cursor.caret.running());
     window.set_visible(false);
-    assert!(!cursor.running());
-    assert!(!text_blink.running() && text_blink.visible());
+    assert!(!cursor.caret.running());
+    assert!(!cursor.text.running() && cursor.text.visible());
     area.grab_focus();
     activate(&window, [60, 120, 180]);
-    wait(|| cursor.running());
+    wait(|| cursor.caret.running());
     let cover = gtk::Window::builder()
         .default_width(100)
         .default_height(100)
@@ -954,48 +943,45 @@ fn validate_cursor_lifecycle(output: &Path) {
     cover.set_child(Some(&cover_area));
     activate(&cover, [180, 100, 60]);
     wait(|| !window.is_active());
-    assert!(!text_blink.running() && text_blink.visible());
+    assert!(!cursor.text.running() && cursor.text.visible());
     assert!(
-        !cursor.running(),
+        !cursor.caret.running(),
         "An inactive window must stop its blink source"
     );
     cover.destroy();
     area.grab_focus();
     activate(&window, [60, 120, 180]);
-    wait(|| cursor.running());
+    wait(|| cursor.caret.running());
     settings.set_gtk_cursor_blink(false);
-    assert!(!cursor.running() && cursor.visible());
+    assert!(!cursor.caret.running() && cursor.caret.visible());
     settings.set_gtk_cursor_blink(true);
-    assert!(cursor.running());
+    assert!(cursor.caret.running());
     assert_eq!(*defaults.borrow(), [false, true, false, true]);
 
     settings.set_gtk_cursor_blink_timeout(1);
     assert_eq!(*defaults.borrow(), [false, true, false, true]);
-    wait(|| !cursor.running());
-    assert!(cursor.visible());
+    wait(|| !cursor.caret.running());
+    assert!(cursor.caret.visible());
     assert!(
-        text_blink.running(),
+        cursor.text.running(),
         "Cursor inactivity timeout applies only to the cursor"
     );
     cursor.restart();
-    assert!(cursor.running());
+    assert!(cursor.caret.running());
     cursor.update(frame, true);
-    assert!(!cursor.running());
+    assert!(!cursor.caret.running());
     cursor.update(frame, false);
-    assert!(cursor.running());
+    assert!(cursor.caret.running());
     frame.mouse_shape = 255;
     cursor.update(frame, false);
     assert_eq!(area.cursor().unwrap().name().as_deref(), Some("text"));
+    let source = cursor::source_id(&cursor.text).unwrap();
     let weak = std::rc::Rc::downgrade(&cursor);
     drop(cursor);
     assert!(
         weak.upgrade().is_none(),
         "Blink source must not retain its owner"
     );
-    let source = text_blink::source_id(&text_blink).unwrap();
-    let weak = std::rc::Rc::downgrade(&text_blink);
-    drop(text_blink);
-    assert!(weak.upgrade().is_none());
     // Source IDs cannot be reconstructed, so inspect the context through GLib.
     use glib::translate::ToGlibPtr;
     assert!(
@@ -1008,15 +994,15 @@ fn validate_cursor_lifecycle(output: &Path) {
         .is_null(),
         "Dropping the controller must remove its sleeping source"
     );
-    let blink = text_blink::TextBlink::new(&area);
-    blink.update(true);
-    assert!(blink.running());
+    let blink = cursor::Cursor::new(&area, |_| {});
+    blink.update_text(true);
+    assert!(blink.text.running());
     content.remove(&area);
-    assert!(!blink.running() && blink.visible());
+    assert!(!blink.text.running() && blink.text.visible());
     content.append(&area);
-    wait(|| blink.running());
+    wait(|| blink.text.running());
     window.destroy();
-    assert!(!blink.running() && blink.visible());
+    assert!(!blink.text.running() && blink.text.visible());
     settings.set_gtk_enable_animations(animations);
     settings.set_gtk_cursor_blink(old.0);
     settings.set_gtk_cursor_blink_time(old.1);

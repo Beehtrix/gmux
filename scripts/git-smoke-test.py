@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise optional Git metadata through local and direct remote streams."""
 import json
-import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -44,11 +43,8 @@ with (artifacts / "git-smoke.log").open("w") as log, AppFixture() as owner, AppF
     git(repository, "init", "--initial-branch=initial")
     nested = repository / "nested"
     nested.mkdir()
-    owner.rpc("connection-edit", connection="local", remote_access=dict(
-        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    owner.start(daemon, "serve", stdout=log, stderr=log)
+    address = owner.start_server(daemon, stdout=log, stderr=log)
     receiver.start(daemon, "serve", stdout=log, stderr=log)
-    address = wait_for(lambda: owner.rpc("status")["bound_address"])
     receiver.rpc("connection-add", name="owner", address=address, authentication=dict(mode="none"))
     pane = owner.rpc("new", directory=str(repository))["pane"]
     nested_pane = owner.rpc("new", directory=str(nested))["pane"]

@@ -2,9 +2,7 @@
 """Check terminal clipboard events through local and remote frontend streams."""
 import base64
 import json
-import os
 from pathlib import Path
-import subprocess
 import socket
 import time
 
@@ -12,17 +10,12 @@ from clipboard_test_support import PNG, ReadProbe, check_html, kitty_write
 from cargo_test_support import cargo_binary
 from progress_test_support import ProgressProbe
 from stream_test_support import clipboard_value, Client
-from test_support import AppFixture, scenario, wait_for
+from test_support import AppFixture, native_check, scenario, wait_for
 
 root = Path(__file__).resolve().parent.parent
 artifacts = root / "artifacts"
 artifacts.mkdir(exist_ok=True)
-prefix = Path(os.environ.get("GHOSTTY_PREFIX", root / ".deps/ghostty"))
-check = artifacts / "clipboard-check"
-subprocess.run(["cc", "-O2", "-std=c11", '-DGMUX_VERSION="test"', f"-I{prefix}/include",
-                str(root / "scripts/clipboard-check.c"), f"-L{prefix}/lib", f"-Wl,-rpath,{prefix}/lib",
-                "-lghostty-vt", "-o", str(check)], check=True)
-subprocess.run([str(check)], check=True)
+native_check("clipboard-check", '-DGMUX_VERSION="test"')
 
 
 def osc(text, destination="c"):

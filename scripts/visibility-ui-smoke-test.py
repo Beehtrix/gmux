@@ -7,10 +7,7 @@ from wayland_test_support import WaylandInput, ensure_wayland_session
 
 ensure_wayland_session()
 with AppFixture(env={"GTK_A11Y": "none"}) as desktop, AppFixture() as server, WaylandInput() as native:
-    server.rpc("connection-edit", connection="local", remote_access=dict(
-        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    server.start(cargo_binary("gmux"), "serve")
-    address = wait_for(lambda: server.rpc("status")["bound_address"])
+    address = server.start_server(cargo_binary("gmux"))
     desktop.rpc("connection-add", name="server", address=address, authentication=dict(mode="none"))
     desktop.start_app(cargo_binary("gmux-gtk"))
 

@@ -179,60 +179,46 @@ impl<P> PublicRequest<P> {
     }
 }
 
-impl<P> PaneRequest<P> {
-    pub fn map_ids<Q>(
-        self,
-        map_pane: &mut impl FnMut(P) -> anyhow::Result<Q>,
-    ) -> anyhow::Result<PaneRequest<Q>> {
-        Ok(match self {
-            Self::Metadata { pane } => PaneRequest::Metadata {
-                pane: pane.map(&mut *map_pane).transpose()?,
-            },
-            Self::CommandOutput {
-                pane,
-                point,
-                formats,
-            } => PaneRequest::CommandOutput {
-                pane: pane.map(&mut *map_pane).transpose()?,
-                point,
-                formats,
-            },
-            Self::Read {
-                pane,
-                ansi,
-                start,
-                end,
-            } => PaneRequest::Read {
-                ansi,
-                start,
-                end,
-                pane: pane.map(&mut *map_pane).transpose()?,
-            },
-            Self::Links { pane } => PaneRequest::Links {
-                pane: pane.map(&mut *map_pane).transpose()?,
-            },
-            Self::Send {
-                pane,
-                text,
-                paste,
-                enter,
-            } => PaneRequest::Send {
-                pane: pane.map(&mut *map_pane).transpose()?,
-                text,
-                paste,
-                enter,
-            },
-            Self::Notify {
-                pane,
-                title,
-                message,
-            } => PaneRequest::Notify {
-                pane: pane.map(&mut *map_pane).transpose()?,
-                title,
-                message,
-            },
-        })
-    }
+// Both conversions preserve the request payload. Only the pane selector changes.
+macro_rules! pane_targets {
+    ($($variant:ident { $($field:ident),* }),* $(,)?) => {
+        impl<P> PaneRequest<P> {
+            pub fn map_ids<Q>(
+                self,
+                map_pane: &mut impl FnMut(P) -> anyhow::Result<Q>,
+            ) -> anyhow::Result<PaneRequest<Q>> {
+                Ok(match self {
+                    $(Self::$variant { pane, $($field),* } => PaneRequest::$variant {
+                        pane: pane.map(map_pane).transpose()?,
+                        $($field),*
+                    }),*
+                })
+            }
+        }
+
+        impl PaneRequest {
+            pub fn into_execution(
+                self,
+                mut resolve_pane: impl FnMut(Option<u64>) -> anyhow::Result<u64>,
+            ) -> anyhow::Result<ExecutionRequest> {
+                Ok(match self {
+                    $(Self::$variant { pane, $($field),* } => ExecutionRequest::$variant {
+                        pane: resolve_pane(pane)?,
+                        $($field),*
+                    }),*
+                })
+            }
+        }
+    };
+}
+
+pane_targets! {
+    Metadata {},
+    CommandOutput { point, formats },
+    Read { ansi, start, end },
+    Links {},
+    Send { text, paste, enter },
+    Notify { title, message },
 }
 
 impl<P, T> Request<P, T> {

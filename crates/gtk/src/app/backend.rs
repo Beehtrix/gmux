@@ -110,6 +110,13 @@ impl Ui {
             Err(error) => callback(self, Err(error)),
         }
     }
+    pub(super) fn run_command(self: &Rc<Self>, command: Command) {
+        self.command(command, |ui, result| {
+            if let Err(error) = result {
+                ui.message(&error.to_string());
+            }
+        });
+    }
     pub(super) fn command(
         self: &Rc<Self>,
         command: Command,

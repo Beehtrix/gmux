@@ -33,11 +33,8 @@ def sample(pid):
 
 
 with (artifacts / "program-status-smoke.log").open("w") as log, AppFixture() as owner, AppFixture() as receiver:
-    owner.rpc("connection-edit", connection="local", remote_access=dict(
-        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    owner.start(binary, "serve", stdout=log, stderr=log)
+    address = owner.start_server(binary, stdout=log, stderr=log)
     receiver.start(binary, "serve", stdout=log, stderr=log)
-    address = wait_for(lambda: owner.rpc("status")["bound_address"])
     receiver.rpc("connection-add", name="owner", address=address, authentication=dict(mode="none"))
     pane = owner.rpc("new", directory=str(owner.path))["pane"]
     probe = ProgressProbe(owner, pane)

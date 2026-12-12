@@ -2,13 +2,11 @@
 """Exercise deferred reads, desktop authority and fairness through real PTYs."""
 import base64
 import json
-import os
 from pathlib import Path
-import subprocess
 import time
 from cargo_test_support import cargo_binary
 from stream_test_support import Client
-from test_support import AppFixture, scenario, wait_for
+from test_support import AppFixture, native_check, scenario, wait_for
 
 from clipboard_test_support import ReadProbe as Probe
 
@@ -34,16 +32,9 @@ def kitty(mimes="text/plain", *, extra=""):
 
 artifacts = Path(__file__).resolve().parent.parent / "artifacts"
 artifacts.mkdir(exist_ok=True)
-root = artifacts.parent
-prefix = Path(os.environ.get("GHOSTTY_PREFIX", root / ".deps/ghostty"))
-check = artifacts / "clipboard-read-check"
-subprocess.run(["cc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", f"-I{prefix}/include", str(root / "scripts/clipboard-read-check.c"), f"-L{prefix}/lib", f"-Wl,-rpath,{prefix}/lib", "-lghostty-vt", "-o", str(check)], check=True)
-subprocess.run([str(check)], check=True)
+native_check("clipboard-read-check", "-Wall", "-Wextra", "-Werror")
 with (artifacts / "clipboard-read-smoke.log").open("w") as log, AppFixture() as fixture:
-    fixture.rpc("connection-edit", connection="local", remote_access=dict(enabled=True,
-                listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-    fixture.start(cargo_binary("gmux"), "serve", stdout=log, stderr=log)
-    address = wait_for(lambda: fixture.rpc("status")["bound_address"])
+    address = fixture.start_server(cargo_binary("gmux"), stdout=log, stderr=log)
     measurements = {}
     for remote in (False, True):
         peers = []

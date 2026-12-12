@@ -226,10 +226,7 @@ with (artifacts / "local-execution-smoke.log").open("w") as log, \
         wait_for(lambda: len(local.rpc("windows")["windows"]) == 1)
         local_id = local.rpc("_hello", client=False)["daemon"]
         original = local.rpc("new", name="Local job", workspace=workspace)
-        server.rpc("connection-edit", connection="local", remote_access=dict(
-            enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
-        server.start(daemon, "serve", stdout=log, stderr=log)
-        address = wait_for(lambda: server.rpc("status")["bound_address"])
+        address = server.start_server(daemon, stdout=log, stderr=log)
         remote = server.rpc("new", name="Remote job")
         local.rpc("connection-add", name="server", address=address, authentication={"mode": "none"})
         wait_for(lambda: len(local.rpc("list")["tabs"]) == 2)
