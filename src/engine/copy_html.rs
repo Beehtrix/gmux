@@ -2,7 +2,7 @@
 //!
 //! Its styled path keeps whitespace that plain formatting trims, wraps each
 //! page in a block, and can cross style/hyperlink tag boundaries. Use inline
-//! wrappers, omit links, resolve its palette CSS, and reconcile whitespace with
+//! wrappers, resolve its palette CSS, and reconcile whitespace with
 //! the authoritative plain copy. Reject any other text difference atomically.
 use super::ffi::GmuxCopyColors;
 use gmux_protocol::clipboard::MAX_HTML;
@@ -29,7 +29,11 @@ pub(super) fn normalize(raw: &str, plain: &str, colors: &GmuxCopyColors) -> Opti
     append(&mut output, "\">")?;
     let mut rest = raw;
     let mut expected = plain;
-    let mut depth = 0usize;
+    let mut page = false;
+    let mut cell_style = None;
+    let mut span_open = false;
+    let mut link = None;
+    let mut uri = Vec::new();
     // After a failed batch match, inspect that run only once. Repeated scans
     // would make a long run with trimmed trailing whitespace quadratic.
     let mut literal_remaining = 0usize;
@@ -37,30 +41,47 @@ pub(super) fn normalize(raw: &str, plain: &str, colors: &GmuxCopyColors) -> Opti
         if let Some(tag) = rest.strip_prefix('<') {
             let end = tag.find('>')?;
             let tag = &tag[..end];
+            // Page > anchor > cell style. A link boundary splits the style
+            // run, so even a long URI is emitted only once per link.
+            if span_open {
+                append(&mut output, "</span>")?;
+                span_open = false;
+            }
             if let Some(style) = tag
                 .strip_prefix("div style=\"")
                 .and_then(|s| s.strip_suffix('"'))
             {
-                append(&mut output, "<span style=\"")?;
-                let mut style = style;
-                while let Some((before, after)) = style.split_once("var(--vt-palette-") {
-                    append(&mut output, before)?;
-                    let (index, after) = after.split_once(')')?;
-                    let color = colors.palette.get(index.parse::<usize>().ok()?)?;
-                    append_color(&mut output, *color)?;
-                    style = after;
+                if !page {
+                    open_span(&mut output, style, colors)?;
+                    page = true;
+                } else if cell_style.replace(style).is_some() {
+                    return None;
                 }
-                append(&mut output, style)?;
-                append(&mut output, "\">")?;
-                depth += 1;
             } else if tag == "/div" {
-                depth = depth.checked_sub(1)?;
-                append(&mut output, "</span>")?;
-            } else if tag != "/a" && !tag.starts_with("a href=\"") {
-                return None;
+                if cell_style.take().is_none() {
+                    if !page || link.is_some() {
+                        return None;
+                    }
+                    append(&mut output, "</span>")?;
+                    page = false;
+                }
+            } else if tag == "/a" {
+                if link.take()? {
+                    append(&mut output, "</a>")?;
+                }
+            } else {
+                if !page || link.is_some() {
+                    return None;
+                }
+                let href = tag.strip_prefix("a href=\"")?.strip_suffix('"')?;
+                link = Some(open_link(&mut output, href, &mut uri)?);
             }
             rest = &rest[end + 2..];
         } else {
+            if !span_open && let Some(style) = cell_style {
+                open_span(&mut output, style, colors)?;
+                span_open = true;
+            }
             // Ghostty emits non-ASCII text as entities. Copy matching ASCII
             // runs together; trimming differences still use the reconciliation
             // below. NUL and CR do not round-trip through an HTML parser.
@@ -86,17 +107,7 @@ pub(super) fn normalize(raw: &str, plain: &str, colors: &GmuxCopyColors) -> Opti
                 }
             }
             let (character, token) = if rest.starts_with('&') {
-                let end = rest.find(';')?;
-                let entity = &rest[1..end];
-                let character = match entity {
-                    "lt" => '<',
-                    "gt" => '>',
-                    "amp" => '&',
-                    "quot" => '"',
-                    "#39" => '\'',
-                    _ => char::from_u32(entity.strip_prefix('#')?.parse().ok()?)?,
-                };
-                (character, &rest[..end + 1])
+                entity(rest)?
             } else {
                 let character = rest.chars().next()?;
                 (character, &rest[..character.len_utf8()])
@@ -120,12 +131,146 @@ pub(super) fn normalize(raw: &str, plain: &str, colors: &GmuxCopyColors) -> Opti
             literal_remaining = literal_remaining.saturating_sub(token.len());
         }
     }
-    if depth != 0 || !expected.bytes().all(|b| b == b' ' || b == b'\n') {
+    if page || link.is_some() || !expected.bytes().all(|b| b == b' ' || b == b'\n') {
         return None;
     }
     append(&mut output, expected)?;
     append(&mut output, "</div>")?;
     Some(output)
+}
+
+fn open_span(output: &mut String, style: &str, colors: &GmuxCopyColors) -> Option<()> {
+    append(output, "<span style=\"")?;
+    let mut style = style;
+    while let Some((before, after)) = style.split_once("var(--vt-palette-") {
+        append(output, before)?;
+        let (index, after) = after.split_once(')')?;
+        let color = colors.palette.get(index.parse::<usize>().ok()?)?;
+        append_color(output, *color)?;
+        style = after;
+    }
+    append(output, style)?;
+    append(output, "\">")?;
+    Some(())
+}
+
+fn entity(rest: &str) -> Option<(char, &str)> {
+    let end = rest.find(';')?;
+    let entity = &rest[1..end];
+    let character = match entity {
+        "lt" => '<',
+        "gt" => '>',
+        "amp" => '&',
+        "quot" => '"',
+        "#39" => '\'',
+        _ => char::from_u32(entity.strip_prefix('#')?.parse().ok()?)?,
+    };
+    Some((character, &rest[..end + 1]))
+}
+
+// The formatter escapes each URI byte as a codepoint. Recover UTF-8 before
+// validating, then escape the original destination for a quoted attribute.
+fn open_link(output: &mut String, mut href: &str, bytes: &mut Vec<u8>) -> Option<bool> {
+    use gmux_protocol::hyperlinks::MAX_URI_BYTES;
+    if !href.is_ascii() {
+        return None;
+    }
+    bytes.clear();
+    bytes.try_reserve(href.len().min(MAX_URI_BYTES)).ok()?;
+    while !href.is_empty() {
+        if bytes.len() == MAX_URI_BYTES {
+            return Some(false);
+        }
+        if href.starts_with('&') {
+            let (ch, token) = entity(href)?;
+            bytes.push(u8::try_from(ch).ok()?);
+            href = &href[token.len()..];
+        } else {
+            bytes.push(href.as_bytes()[0]);
+            href = &href[1..];
+        }
+    }
+    let Ok(uri) = std::str::from_utf8(bytes) else {
+        return Some(false);
+    };
+    if uri
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Some(false);
+    }
+    let Some((scheme, rest)) = uri.split_once(':') else {
+        return Some(false);
+    };
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        if !rest.starts_with("//") || rest.starts_with("///") || url::Url::parse(uri).is_err() {
+            return Some(false);
+        }
+    } else if !scheme.eq_ignore_ascii_case("mailto") || !valid_mailto(rest) {
+        return Some(false);
+    }
+    append(output, "<a href=\"")?;
+    let mut start = 0;
+    for (index, ch) in uri.match_indices(['&', '<', '>', '"', '\'']) {
+        append(output, &uri[start..index])?;
+        append(
+            output,
+            match ch {
+                "&" => "&amp;",
+                "<" => "&lt;",
+                ">" => "&gt;",
+                "\"" => "&quot;",
+                _ => "&#39;",
+            },
+        )?;
+        start = index + 1;
+    }
+    append(output, &uri[start..])?;
+    append(
+        output,
+        "\" style=\"color:inherit;text-decoration:inherit\">",
+    )?;
+    Some(true)
+}
+
+fn valid_mailto(rest: &str) -> bool {
+    let (recipients, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if rest.is_empty() || !valid_mail_component(recipients, false) {
+        return false;
+    }
+    query.split('&').all(|field| {
+        let (name, value) = field.split_once('=').unwrap_or((field, ""));
+        valid_mail_component(name, false)
+            && valid_mail_component(value, name.eq_ignore_ascii_case("body"))
+    })
+}
+
+// Only the message body can contain percent-encoded CRLF pairs.
+fn valid_mail_component(value: &str, body: bool) -> bool {
+    let mut bytes = value.as_bytes();
+    while let Some(index) = bytes.iter().position(|&b| b == b'%') {
+        bytes = &bytes[index + 1..];
+        if body
+            && bytes
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"0D%0A"))
+        {
+            bytes = &bytes[5..];
+            continue;
+        }
+        let Some((pair, rest)) = bytes.split_first_chunk::<2>() else {
+            return false;
+        };
+        if !pair.iter().all(u8::is_ascii_hexdigit)
+            || pair.eq_ignore_ascii_case(b"0D")
+            || pair.eq_ignore_ascii_case(b"0A")
+            || pair == b"00"
+        {
+            return false;
+        }
+        bytes = rest;
+    }
+    true
 }
 
 fn append(output: &mut String, text: &str) -> Option<()> {
@@ -160,6 +305,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_targets_leave_labels_and_adjacent_links_intact() {
+        let colors = GmuxCopyColors {
+            foreground: [255; 3],
+            background: [0; 3],
+            palette: [[0; 3]; 256],
+        };
+        for href in [
+            "",
+            "//host/path",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "JaVaScRiPt:alert(1)",
+            "https://",
+            "https://[bad",
+            "https://host/&#255;",
+            "https://host/&#10;",
+            "https://host/&#194;&#128;",
+            "https://host/a b",
+            "mailto:a%ZZ@example.test",
+            "mailto:a@example.test?subject=bad%",
+            "mailto:a@example.test?body=bad%a",
+            "mailto:a%0d@example.test",
+            "mailto:a@example.test?subject=bad%00",
+            "mailto:a@example.test?sub%0Aject=hi",
+            "mailto:a@example.test?subject=hi%0D%0aBcc:b@example.test",
+            "mailto:?body=hi&amp;cc=b%0A@example.test",
+            "mailto:a@example.test?body=hi%0D",
+            &format!(
+                "https://host/{}",
+                "x".repeat(gmux_protocol::hyperlinks::MAX_URI_BYTES)
+            ),
+        ] {
+            let raw = format!(
+                r#"<div style=""><a href="{href}">x</a><a href="mailto:a@example.test">y</a></div>"#
+            );
+            let html = normalize(&raw, "xy", &colors).unwrap();
+            assert!(
+                html.contains(r#">x<a href="mailto:a@example.test""#),
+                "{html}"
+            );
+            assert!(html.ends_with(">y</a></span></div>"));
+        }
+    }
+
+    #[test]
+    fn mailto_preserves_escaped_subject_and_multiline_body() {
+        let href = "MailTo:a+tag@example.test?subject=Hello%20there%21&amp;BODY=one%0d%0Atwo%25";
+        let mut html = String::new();
+        assert_eq!(open_link(&mut html, href, &mut Vec::new()), Some(true));
+        assert!(html.starts_with(&format!(r#"<a href="{href}""#)));
+    }
+
+    #[test]
     fn long_text_runs_preserve_whitespace_reconciliation() {
         let colors = GmuxCopyColors {
             foreground: [255; 3],
@@ -188,6 +386,8 @@ mod tests {
         for (raw, plain) in [
             ("<div style=\"\">different</div>", "expected"),
             ("<script>x</script>", "x"),
+            (r#"<div style=""><a href="https://host">x</div>"#, "x"),
+            (r#"<div style="">x</a></div>"#, "x"),
             ("<div style=\"\">&#128;</div>", "\u{80}"),
             ("<div style=\"\">before\rafter</div>", "before\rafter"),
             ("<div style=\"\">x", "x"),

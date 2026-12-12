@@ -198,6 +198,8 @@ with (artifacts / "clipboard-smoke.log").open("w") as log, AppFixture() as fixtu
             for peer in [first, second]:
                 peer.send("resize", cols=10, rows=400)
                 barrier(peer)
+            uri = "https://example.test/界?a=1&b=<x>\"'"
+            link, close = f"\x1b]8;;{uri}\x07", "\x1b]8;;\x07"
             cases = [
                 ("01界e\u0301XYZ\r\nabcdefgh\r\nq\r\n\r\nlast", [2, 0], [4, 1], "rectangle", "界e\u0301\ncde"),
                 ("01界e\u0301XYZ\r\nabcdefgh", [3, 0], [3, 1], "rectangle", "界\nd"),
@@ -210,11 +212,15 @@ with (artifacts / "clipboard-smoke.log").open("w") as log, AppFixture() as fixtu
                 ("123456789界Z", [0, 0], [9, 0], "cell", "123456789界"),
                 ("e" + "\u0301" * 80 + "界", [0, 0], [2, 0], "cell", "e" + "\u0301" * 64 + "界"),
                 ("\x1b[48;2;11;22;33mA\x1b[0m\x1b[5GB", [0, 0], [9, 0], "cell", "A   B"),
-                ("\x1b]8;;https://example.test/a?x=1&y=2\x07\x1b[31mA\x1b[32mB\x1b]8;;\x07\x1b[0m", [0, 0], [1, 0], "cell", "AB"),
+                (f"\x1b[31mx{link}A\x1b[32mB{close}y\x1b[0m", [0, 0], [3, 0], "cell", "xABy", "AB"),
+                (f"{link}0123456789界e\u0301x{close}", [8, 0], [2, 1], "cell", "89界e\u0301", "89界e\u0301"),
+                (f"{link}0123456789界e\u0301x{close}", [1, 0], [2, 1], "rectangle", "12\n界e\u0301", "12", "界e\u0301"),
+                (f"{link}A{close}\x1b[5GB", [0, 0], [4, 0], "cell", "A   B", "A"),
+                ("\x1b]8;;javascript:alert(1)\x07unsafe" + close, [0, 0], [5, 0], "cell", "unsafe"),
                 # Cross many native pages while unwrapping, with styled spaces.
                 (("\x1b[31mabcd  \x1b[0mXYZ " * 300), [0, 0], [9, 299], "cell", "abcd  XYZ " * 299 + "abcd  XYZ"),
             ]
-            for data, start, end, mode, expected in cases:
+            for data, start, end, mode, expected, *labels in cases:
                 emit("\x1b[3J\x1b[2J\x1b[H\x1b[0m" + data)
                 for peer in [first, second]:
                     peer.send("clear-selection", serial=1)
@@ -224,6 +230,10 @@ with (artifacts / "clipboard-smoke.log").open("w") as log, AppFixture() as fixtu
                     writes = take(peer)
                     assert len(writes) == 1, writes
                     parsed = check_html(writes[0]["content"], expected)
+                    assert parsed.links == [(uri, label) for label in labels], parsed.links
+                    if expected == "xABy":
+                        colors = [styles[-1] for _, styles in parsed.runs]
+                        assert colors[0] == colors[1] != colors[2] == colors[3], parsed.runs
                     if "48;2;11;22;33" in data:
                         assert "rgb(11, 22, 33)" in writes[0]["content"]["html"]
                     if expected == "A   B":

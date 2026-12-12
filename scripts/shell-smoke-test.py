@@ -187,16 +187,19 @@ for shell, options in [("bash", {}), ("bash", dict(array=True)),
     shell_fixture(shell, **options)
 
 with AppFixture(prefix="gmux-semantic-") as f:
+    f.rpc("connection-edit", connection="local", remote_access=dict(
+        enabled=True, listen_address="127.0.0.1:0", authentication=dict(mode="none")))
     f.start(binary, "serve", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     wait_for(lambda: f.rpc("status"))
     pane = f.rpc("new", directory=str(f.path))["pane"]
     probe = ProgressProbe(f, pane)
-    first, second = Client(f, pane), Client(f, pane)
+    first, second = Client(f, pane), Client(f, pane, address=f.rpc("status")["bound_address"])
     try:
         first.send("resize", cols=16, rows=3)
         first.barrier(1)
         probe.write("\x1bc" + "".join(
-            f"\x1b]133;A\x07$ \x1b]133;B\x07cmd{i}\r\n\x1b]133;C;cmdline_url=cmd{i}\x07result{i}\r\n\x1b]133;D;{i}\x07"
+            f"\x1b]133;A\x07$ \x1b]133;B\x07cmd{i}\r\n\x1b]133;C;cmdline_url=cmd{i}\x07"
+            f"\x1b]8;;https://example.test/{i}\x07result{i}\x1b]8;;\x07\r\n\x1b]133;D;{i}\x07"
             for i in range(8)) + "\x1b]133;A\x07$ \x1b]133;B\x07")
         for client in [first, second]:
             client.output("result7")
@@ -208,15 +211,15 @@ with AppFixture(prefix="gmux-semantic-") as f:
             assert h.get("frame")["scrollback"]["offset"] == 2, h
             first.send("select-output", point=[0, 3], copy="text-html", serial=1)
             h = first.until(lambda h: h.get("event_type") == "clipboard")
-            check_html(h["content"], "result1")
+            assert check_html(h["content"], "result1").links == [("https://example.test/1", "result1")]
             second.send("copy")
             h = second.until(lambda h: h.get("error") is not None)
             assert "Select terminal text" in h.get("error"), h
             second.send("select-output", point=None, copy="text-html", serial=1)
             h = second.until(lambda h: h.get("event_type") == "clipboard")
-            check_html(h["content"], "result7")
+            assert check_html(h["content"], "result7").links == [("https://example.test/7", "result7")]
             rich = json.loads(subprocess.check_output([str(binary), "command-output", "--pane", str(pane), "--html"], env=f.env, text=True))
-            check_html(rich, "result7")
+            assert check_html(rich, "result7").links == [("https://example.test/7", "result7")]
             result = subprocess.check_output([str(binary), "command-output", "--pane", str(pane)], env=f.env, text=True)
             assert result.rstrip("\n") == "result7", repr(result)
             ansi = subprocess.check_output([str(binary), "command-output", "--pane", str(pane), "--ansi"],
