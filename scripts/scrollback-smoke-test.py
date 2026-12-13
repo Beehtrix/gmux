@@ -9,6 +9,7 @@ from stream_test_support import PROTOCOL_VERSION, decode_cells
 import runpy
 import socket
 import struct
+import subprocess
 
 from test_support import AppFixture, scenario, wait_for
 
@@ -155,14 +156,15 @@ with AppFixture({"appearance": "dark"}, prefix="gmux-scrollback-") as fixture, (
 
     with scenario("Stop restores tabs and history into new shells"):
         daemon = start()
-        pane = fixture.rpc("new", directory=str(root))["pane"]
+        created = fixture.rpc("new", directory=str(fixture.config))
+        pane = created["pane"]
         ready(pane)
         first_pid = (fixture.path / f"{pane}.pid").read_text()
         send(pane, "printf 'SNAPSHOT_BEGIN\\n" + colored_output + "'; for i in $(seq 1 80); do printf 'history %s\\n' \"$i\"; done; printf 'CHECKPOINT_READY\\n\\033[38;2;111;112;113;48;2;21;22;23mUNRESET'")
         wait_for(lambda: "CHECKPOINT_READY" in fixture.rpc("read", pane=pane)["text"])
         before = rendition(pane)
         assert_colors(before)
-        survivor = fixture.rpc("new", directory=str(root))["pane"]
+        survivor = fixture.rpc("new", directory=str(fixture.path))["pane"]
         ready(survivor)
         send(survivor, "printf 'SURVIVING_HISTORY\\n'")
         wait_for(lambda: "SURVIVING_HISTORY" in fixture.rpc("read", pane=survivor)["text"])
@@ -213,25 +215,29 @@ with AppFixture({"appearance": "dark"}, prefix="gmux-scrollback-") as fixture, (
     survivor_path = fixture.config / "scrollback" / saved["scrollback"][str(survivor)]
     survivor_bytes = survivor_path.read_bytes()
 
-    with scenario("startup cleanup preserves committed history after shell spawn failure"):
-        session_path.write_bytes(baseline)
-        snapshot_path.write_bytes(valid)
-        survivor_path.write_bytes(survivor_bytes)
-        orphan = snapshot_path.parent / ("99-" + "f" * 32 + ".snapshot")
-        orphan.write_bytes(b"interrupted publication")
+    with scenario("a failed shell restore aborts startup and preserves both tabs for retry"):
+        # Only the first tab in restore order has ./shell in its working directory.
         shell = fixture.env["SHELL"]
-        fixture.env["SHELL"] = str(fixture.path / "missing-shell")
-        daemon = start()
-        assert not fixture.rpc("list")["tabs"]
-        wait_for(lambda: not orphan.exists())
+        fixture.env["SHELL"] = "./shell"
+        failed = fixture.start(cargo_binary("gmux"), "serve", stderr=subprocess.PIPE, text=True)
+        fixture.env["SHELL"] = shell
+        _, error = failed.communicate(timeout=8)
+        assert failed.returncode > 0, error
+        assert f"pane {pane}" in error and f"tab {created['tab']}" in error, error
+        assert str(fixture.config) in error, error
         assert session_path.read_bytes() == baseline
         assert snapshot_path.read_bytes() == valid
-        daemon.kill()  # Do not commit an empty layout over the saved one.
-        assert daemon.wait(timeout=8) != 0
-        fixture.env["SHELL"] = shell
+        assert survivor_path.read_bytes() == survivor_bytes
+
+        orphan = snapshot_path.parent / ("99-" + "f" * 32 + ".snapshot")
+        orphan.write_bytes(b"interrupted publication")
         daemon = start()
+        wait_for(lambda: not orphan.exists())
+        assert session_path.read_bytes() == baseline
         ready(pane)
         assert "SNAPSHOT_BEGIN" in history(pane)
+        ready(survivor)
+        assert "SURVIVING_HISTORY" in history(survivor)
         stop(daemon)
 
     def flip(offset):
