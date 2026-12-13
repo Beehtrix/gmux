@@ -20,11 +20,12 @@ def directories(execution):
 
 
 with (artifacts / "directories-smoke.log").open("w") as log, AppFixture() as server, AppFixture() as remote:
-    home = server.path / os.fsdecode(b"home-\xfe")
+    # The encoded home directory exceeds 4 KiB in the TCP handshake reply.
+    home = server.path.joinpath(*(["h" * 240] * 13), os.fsdecode(b"home-\xfe"))
     raw = server.path / os.fsdecode(b"project-\xff")
     sibling = server.path / "project-\ufffd"
     for path in (home, raw, sibling):
-        path.mkdir()
+        path.mkdir(parents=True)
     raw_value = directory_value(raw)
     home_value = directory_value(home)
     server.env["HOME"] = str(home)

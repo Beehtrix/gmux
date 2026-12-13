@@ -13,6 +13,8 @@ pub const DEFAULT_PORT: u16 = 7331;
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 pub const CONTROL_TIMEOUT: Duration = TIMEOUT.saturating_add(TIMEOUT);
 pub const MAX_HANDSHAKE: usize = 4096;
+/// A home directory of up to 4095 bytes can expand sixfold in JSON.
+pub const MAX_HANDSHAKE_REPLY: usize = 32 * 1024;
 pub const MAX_REQUEST: usize = 1024 * 1024;
 pub const MAX_REPLY: usize = 16 * 1024 * 1024;
 

@@ -78,7 +78,8 @@ port. Omitting the port uses `network::DEFAULT_PORT`, which is `7331`. Use
 `server:8400` or `[::1]:8400` to override it.
 
 TCP listening is opt-in. The connection begins with one newline-terminated JSON
-handshake. The current protocol version is 55.
+handshake. The request limit is 4 KiB and the reply limit is 32 KiB, including
+the newline. The current protocol version is 55.
 
 ```json
 {"version":55,"channel":"control","token":"shared-token","daemon":"expected-identity"}
