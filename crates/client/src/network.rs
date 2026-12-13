@@ -148,9 +148,11 @@ async fn authenticate(
 }
 /// Peek bounded chunks to leave the first viewport packet on the socket.
 async fn read_handshake_async(stream: &mut tokio::net::TcpStream) -> anyhow::Result<Value> {
-    let mut bytes = [0; MAX_HANDSHAKE + 1];
+    let mut inline = [0; 4096];
+    let mut extended: Option<Vec<u8>> = None;
     let mut length = 0;
     loop {
+        let bytes = extended.as_deref_mut().unwrap_or(&mut inline);
         let available = stream.peek(&mut bytes[length..]).await?;
         anyhow::ensure!(available != 0, "Incomplete network handshake");
         let size = bytes[length..length + available]
@@ -159,9 +161,17 @@ async fn read_handshake_async(stream: &mut tokio::net::TcpStream) -> anyhow::Res
             .map_or(available, |end| end + 1);
         stream.read_exact(&mut bytes[length..length + size]).await?;
         length += size;
-        anyhow::ensure!(length <= MAX_HANDSHAKE, "Network handshake is too large");
         if bytes[length - 1] == b'\n' {
             return Ok(serde_json::from_slice(&bytes[..length])?);
+        }
+        if length == bytes.len() {
+            anyhow::ensure!(
+                length < MAX_HANDSHAKE_REPLY,
+                "Network handshake is too large"
+            );
+            let mut buffer = vec![0; MAX_HANDSHAKE_REPLY];
+            buffer[..length].copy_from_slice(bytes);
+            extended = Some(buffer);
         }
     }
 }
@@ -505,10 +515,16 @@ mod tests {
 
     #[test]
     fn chunked_handshakes_preserve_following_packets_and_enforce_the_size_limit() {
+        let padding = MAX_HANDSHAKE_REPLY - b"{\"ok\":true}\n".len();
         for (first, last, valid) in [
             (b"{\"ok\":true}\nviewport".to_vec(), Vec::new(), true),
             (b"{\"ok\":".to_vec(), b"true}\nviewport".to_vec(), true),
-            (vec![b' '; MAX_HANDSHAKE + 1], Vec::new(), false),
+            (
+                vec![b' '; padding],
+                b"{\"ok\":true}\nviewport".to_vec(),
+                true,
+            ),
+            (vec![b' '; padding + 1], b"{\"ok\":true}\n".to_vec(), false),
             (b"{\"ok\":true}".to_vec(), Vec::new(), false),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
