@@ -80,7 +80,7 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
         assert restarted["daemon"] == info["daemon"]
         assert len(fixture.rpc("list")["tabs"]) == 1
 
-    other_socket = str(fixture.path / "other")
+    other_socket = str(fixture.config / ".daemon")
     alternate_env = dict(XDG_CONFIG_HOME=fixture.env["XDG_CONFIG_HOME"], GMUX_SOCKET=other_socket)
     with scenario("a second socket cannot claim live state or edit it as offline"), \
             AppFixture(env=alternate_env) as alternate:
@@ -101,6 +101,13 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
         assert Path(other_socket + ".stream").is_socket(), "Rejected startup removed the stale stream"
         assert fixture.rpc("status")["pid"] == restarted["pid"]
         assert (fixture.config / "execution.json").read_bytes() == before
+
+    with scenario("a stream socket cannot hide a state conflict during the control handshake"):
+        for args in (("serve", "--background"), ("rpc", '{"method":"local-daemon-start"}')):
+            result = subprocess.run([binary, *args], capture_output=True, text=True, timeout=3,
+                                    env=dict(fixture.env, GMUX_SOCKET=fixture.env["GMUX_SOCKET"] + ".stream"))
+            assert result.returncode == 3 and "already running or starting" in result.stderr, result
+        assert fixture.rpc("status")["pid"] == restarted["pid"]
 
     with scenario("stop waits for shutdown so another socket can immediately restart execution"):
         stopped = subprocess.run([str(binary), "stop"], env=fixture.env,

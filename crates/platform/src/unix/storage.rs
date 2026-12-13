@@ -22,8 +22,7 @@ fn open_lock(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
-    let lock = open_lock(path)?;
+fn try_lock(lock: File) -> std::io::Result<Option<File>> {
     match lock.try_lock() {
         Ok(()) => Ok(Some(lock)),
         Err(TryLockError::WouldBlock) => Ok(None),
@@ -38,24 +37,24 @@ pub struct DaemonLocks {
 
 /// Return None when another launcher owns this socket. Once the socket is
 /// ours, a state conflict cannot be resolved by attaching here.
-pub fn try_lock_daemon(socket: &Path) -> anyhow::Result<Option<DaemonLocks>> {
+pub fn try_lock_daemon(socket: &Path, directory: &Path) -> anyhow::Result<Option<DaemonLocks>> {
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let Some(socket) = try_lock(&super::ipc::companion_at(socket, ".lock"))? else {
+    let Some(socket) = try_lock(open_lock(&super::ipc::companion_at(socket, ".lock"))?)? else {
         return Ok(None);
     };
-    let state = try_lock_daemon_state()?.ok_or(gmux_protocol::control::DaemonAlreadyRunning)?;
+    let state =
+        try_lock_daemon_state(directory)?.ok_or(gmux_protocol::control::DaemonAlreadyRunning)?;
     Ok(Some(DaemonLocks {
         _state: state,
         _socket: socket,
     }))
 }
 
-pub fn try_lock_daemon_state() -> std::io::Result<Option<File>> {
-    let directory = config_dir();
-    std::fs::create_dir_all(&directory)?;
-    try_lock(&directory.join(".daemon.lock"))
+pub fn try_lock_daemon_state(directory: &Path) -> std::io::Result<Option<File>> {
+    std::fs::create_dir_all(directory)?;
+    try_lock(File::open(directory)?)
 }
 
 pub fn load<T: serde::de::DeserializeOwned + Default>(name: &str) -> anyhow::Result<T> {

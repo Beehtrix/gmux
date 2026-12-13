@@ -97,17 +97,16 @@ impl Launcher {
                 if let Some(cancellation) = cancellation {
                     cancellation.check()?;
                 }
-                // Cap the handshake as well as the retry delay. A listening process
-                // that never replies must not outlive the startup deadline.
-                let hello = tokio::time::timeout_at(
-                    deadline.into(),
-                    endpoint.call_async(
+                // An unrelated listener can accept Hello without ever replying.
+                // Check ownership once if the handshake stalls, keeping it in flight.
+                let hello = tokio::select! {
+                    reply = endpoint.call_async(
                         serde_json::to_value(InternalRequest::<u64, u64>::Hello)?,
                         cancellation,
-                    ),
-                )
-                .await
-                .map_err(|_| anyhow::anyhow!("Timed out starting daemon"))?;
+                    ) => reply,
+                    Err(error) = check_stalled_handshake(&endpoint, &log_directory) => return Err(error),
+                    _ = tokio::time::sleep_until(deadline.into()) => anyhow::bail!("Timed out starting daemon"),
+                };
                 if let Ok(value) = hello {
                     if existing == ExistingDaemon::Reject
                         && value["pid"].as_u64()
@@ -166,6 +165,16 @@ impl Launcher {
     }
 }
 
+async fn check_stalled_handshake(endpoint: &Endpoint, directory: &Path) -> anyhow::Result<()> {
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    if let Endpoint::Unix { control, .. } = endpoint {
+        let socket = control.clone();
+        let directory = directory.to_owned();
+        runtime::blocking(move || storage::try_lock_daemon(&socket, &directory).map(drop)).await?;
+    }
+    Ok(())
+}
+
 async fn spawn_daemon(
     mut command: Command,
     log_directory: PathBuf,
@@ -185,7 +194,11 @@ async fn spawn_daemon(
             // Retry Hello while the winning launcher owns this socket. If only
             // the state is busy, no daemon will appear here.
             if competing
-                && storage::try_lock_daemon(&gmux_platform::unix::ipc::socket_path())?.is_none()
+                && storage::try_lock_daemon(
+                    &gmux_platform::unix::ipc::socket_path(),
+                    &log_directory,
+                )?
+                .is_none()
             {
                 return Ok((command, StartedChild(None)));
             }
