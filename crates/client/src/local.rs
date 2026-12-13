@@ -97,15 +97,32 @@ impl Launcher {
                 if let Some(cancellation) = cancellation {
                     cancellation.check()?;
                 }
-                // An unrelated listener can accept Hello without ever replying.
-                // Check ownership once if the handshake stalls, keeping it in flight.
                 let hello = tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline.into()) => {
+                        anyhow::bail!("Timed out starting daemon")
+                    }
+                    status = child.wait() => {
+                        let status = status?;
+                        child.0.take();
+                        if status.code() != Some(i32::from(DaemonAlreadyRunning::EXIT_CODE)) {
+                            anyhow::bail!(
+                                "Daemon exited with {status}. See daemon.log in {}",
+                                log_directory.display()
+                            );
+                        }
+                        if existing == ExistingDaemon::Reject {
+                            return Err(DaemonAlreadyRunning.into());
+                        }
+                        competing = true;
+                        continue;
+                    }
                     reply = endpoint.call_async(
                         serde_json::to_value(InternalRequest::<u64, u64>::Hello)?,
                         cancellation,
                     ) => reply,
-                    Err(error) = check_stalled_handshake(&endpoint, &log_directory) => return Err(error),
-                    _ = tokio::time::sleep_until(deadline.into()) => anyhow::bail!("Timed out starting daemon"),
+                    Err(error) = check_stalled_handshake(&endpoint, &log_directory),
+                        if child.0.is_none() => return Err(error),
                 };
                 if let Ok(value) = hello {
                     if existing == ExistingDaemon::Reject
@@ -126,21 +143,6 @@ impl Launcher {
                     }
                 } else if child.0.is_none() {
                     (command, child) = spawn(command, competing).await?;
-                }
-                if let Some(process) = child.0.as_mut()
-                    && let Some(status) = process.try_wait()?
-                {
-                    child.0.take();
-                    if status.code() != Some(i32::from(DaemonAlreadyRunning::EXIT_CODE)) {
-                        anyhow::bail!(
-                            "Daemon exited with {status}. See daemon.log in {}",
-                            log_directory.display()
-                        );
-                    }
-                    if existing == ExistingDaemon::Reject {
-                        return Err(DaemonAlreadyRunning.into());
-                    }
-                    competing = true;
                 }
                 anyhow::ensure!(Instant::now() < deadline, "Timed out starting daemon");
                 runtime::cancellable(cancellation, async {
@@ -166,11 +168,21 @@ impl Launcher {
 }
 
 async fn check_stalled_handshake(endpoint: &Endpoint, directory: &Path) -> anyhow::Result<()> {
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    // A competing launcher can briefly hold the socket lock while another
+    // daemon owns the state. Keep the original Hello in flight during retries.
     if let Endpoint::Unix { control, .. } = endpoint {
-        let socket = control.clone();
-        let directory = directory.to_owned();
-        runtime::blocking(move || storage::try_lock_daemon(&socket, &directory).map(drop)).await?;
+        loop {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let socket = control.clone();
+            let directory = directory.to_owned();
+            if runtime::blocking(move || {
+                storage::try_lock_daemon(&socket, &directory).map(|locks| locks.is_some())
+            })
+            .await?
+            {
+                break;
+            }
+        }
     }
     Ok(())
 }
@@ -230,6 +242,14 @@ async fn spawn_daemon(
 
 /// Reap launched processes on the shared executor without a waiting thread per child.
 struct StartedChild(Option<tokio::process::Child>);
+impl StartedChild {
+    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match self.0.as_mut() {
+            Some(child) => child.wait().await,
+            None => std::future::pending().await,
+        }
+    }
+}
 impl Drop for StartedChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
