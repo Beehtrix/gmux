@@ -185,7 +185,7 @@ pub(crate) fn load(id: u64, name: &str, max_bytes: usize) -> anyhow::Result<Pane
     load_at(id, name, &path, max_bytes).with_context(|| {
         format!(
             "Could not load terminal checkpoint for pane {id} from {}",
-            path.display()
+            storage::diagnostic_path(&path).display()
         )
     })
 }
