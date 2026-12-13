@@ -6,7 +6,8 @@ use gmux_protocol::control::DaemonAlreadyRunning;
 /// Run without initializing GTK or creating a graphics context.
 pub fn run() -> anyhow::Result<()> {
     let path = gmux_platform::unix::ipc::socket_path();
-    let _locks = storage::try_lock_daemon(&path)?.ok_or(DaemonAlreadyRunning)?;
+    let _locks =
+        storage::try_lock_daemon(&path, &storage::config_dir())?.ok_or(DaemonAlreadyRunning)?;
     // Blocking these signals before spawning shells lets signalfd wake the poll loop.
     // Child shells restore their signal mask in portable-pty's exec setup.
     let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
