@@ -11,6 +11,8 @@ const READ_CHUNK: usize = 16 * 1024;
 const MAX_INPUT_PER_VISIT: usize = 512 * 1024;
 const MAX_REQUESTS_PER_VISIT: usize = 8;
 const MAX_COMMAND: usize = 1_048_577;
+// JSON escaping can expand a 16 KiB paste chunk sixfold.
+const IDLE_COMMAND: usize = 128 * 1024;
 const PASSWORD_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
@@ -617,7 +619,7 @@ impl Frontend {
                     continue;
                 }
                 if self.input.len() + part.len() > MAX_COMMAND {
-                    self.input.clear();
+                    self.input = Vec::new();
                     self.discarding = !complete;
                     requests.push(StreamRequest::invalid("Frontend command is too large"));
                     continue;
@@ -643,7 +645,11 @@ impl Frontend {
                         );
                     }
                     let request = StreamRequest::decode(&self.input);
-                    self.input.clear();
+                    if self.input.capacity() > IDLE_COMMAND {
+                        self.input = Vec::new();
+                    } else {
+                        self.input.clear();
+                    }
                     if let StreamCommand::ClipboardReadData { size, .. } = &request.command {
                         anyhow::ensure!(
                             (1..=gmux_protocol::clipboard::READ_CHUNK).contains(size),
@@ -3373,7 +3379,7 @@ mod tests {
             requests[0].command,
             StreamCommand::Attach { version: 9, .. }
         ));
-        assert!(frontend.input.is_empty());
+        assert_eq!(frontend.input.capacity(), 0);
     }
 
     #[test]
@@ -3444,6 +3450,9 @@ mod tests {
             );
             received.extend(frontend.requests().unwrap());
             assert!(frontend.input.len() <= MAX_COMMAND);
+            if frontend.discarding {
+                assert_eq!(frontend.input.capacity(), 0);
+            }
             std::thread::yield_now();
         }
         let _writer = sender.join().unwrap();
@@ -3457,6 +3466,7 @@ mod tests {
         ));
         assert!(!frontend.discarding);
         assert!(frontend.input.is_empty());
+        assert!((1..=READ_CHUNK).contains(&frontend.input.capacity()));
         assert!(!frontend.input_pending());
     }
 }

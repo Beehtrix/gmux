@@ -1488,7 +1488,8 @@ impl Engine {
         text: &str,
         allow_unsafe: bool,
     ) -> anyhow::Result<Option<Vec<u8>>> {
-        let start = self.events.replies.len();
+        // Keep queued device replies separate from the paste's allocation.
+        let replies = std::mem::take(&mut self.events.replies);
         let mut rejected = false;
         let result = unsafe {
             gmux_engine_paste(
@@ -1499,13 +1500,12 @@ impl Engine {
                 &mut rejected,
             )
         };
+        let bytes = std::mem::replace(&mut self.events.replies, replies);
         if rejected {
             return Ok(None);
         }
         anyhow::ensure!(result == 0, "Ghostty paste failed ({result})");
-        // Return only this paste's bytes. Device replies already queued by
-        // terminal output remain available to the PTY update loop.
-        Ok(Some(self.events.replies.split_off(start)))
+        Ok(Some(bytes))
     }
     pub fn take_events(&mut self) -> (Vec<u8>, Vec<Notification>) {
         (
@@ -3415,7 +3415,10 @@ mod tests {
     fn paste_uses_terminal_modes_and_preserves_queued_device_replies() {
         let mut engine = Engine::new().unwrap();
         engine.write(b"\x1b[6n");
-        assert_eq!(engine.paste("one\ntwo").unwrap(), b"one\rtwo");
+        let capacity = engine.events.replies.capacity();
+        let text = "one\ntwo".repeat(16384);
+        assert_eq!(engine.paste(&text).unwrap(), b"one\rtwo".repeat(16384));
+        assert_eq!(engine.events.replies.capacity(), capacity);
         assert_eq!(engine.take_events().0, b"\x1b[1;1R");
         engine.write(b"\x1b[?2004h");
         assert_eq!(
