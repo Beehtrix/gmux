@@ -3,6 +3,7 @@
 import json
 import fcntl
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import time
@@ -11,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cargo_test_support import cargo_binary
 from daemon_test_support import stop_daemon
 from stream_test_support import Client
-from test_support import AppFixture, scenario
+from test_support import AppFixture, scenario, wait_for
 
 binary = cargo_binary("gmux")
 artifacts = Path(__file__).resolve().parent.parent / "artifacts"
@@ -33,6 +34,40 @@ def incoming(fixture, *args):
                             env=fixture.env, cwd=fixture.path, capture_output=True, text=True, timeout=12)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+with AppFixture() as fixture:
+    with scenario("a socket alias attaches while the daemon is still restoring"):
+        alias = str(fixture.path / "alias")
+        for suffix in ("", ".stream"):
+            Path(alias + suffix).symlink_to(fixture.env["GMUX_SOCKET"] + suffix)
+        with (fixture.config / ".daemon-id.json.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            fixture.start(binary, "serve")
+            wait_for(lambda: Path(alias + ".stream").is_socket())
+            attach = subprocess.Popen([binary, "rpc", '{"method":"local-daemon-start"}'],
+                                      env=dict(fixture.env, GMUX_SOCKET=alias),
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            fixture.processes.append(attach)
+            time.sleep(.65)
+        stdout, stderr = attach.communicate(timeout=3)
+        assert attach.returncode == 0, (stdout, stderr)
+
+    with scenario("replacing the state directory cannot redirect a live daemon's saves"):
+        fixture.rpc("new", name="original")
+        moved = fixture.path / "moved"
+        fixture.config.rename(moved)
+        shutil.copytree(moved, fixture.config)
+        restored = (fixture.config / "execution.json").read_bytes()
+        result = subprocess.run([binary, "serve", "--background"], timeout=3, capture_output=True,
+                                env=dict(fixture.env, GMUX_SOCKET=str(fixture.path / "other")))
+        assert result.returncode == 3, result
+        fixture.rpc("new", name="after-move")
+        stop_daemon(fixture.env["GMUX_SOCKET"])
+        assert b"after-move" in (moved / "execution.json").read_bytes()
+        assert (fixture.config / "execution.json").read_bytes() == restored
+        launch(fixture)
+        assert len(fixture.rpc("list")["tabs"]) == 1
 
 
 with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixture() as client:
