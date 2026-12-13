@@ -103,10 +103,19 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
         assert (fixture.config / "execution.json").read_bytes() == before
 
     with scenario("a stream socket cannot hide a state conflict during the control handshake"):
-        for args in (("serve", "--background"), ("rpc", '{"method":"local-daemon-start"}')):
-            result = subprocess.run([binary, *args], capture_output=True, text=True, timeout=3,
-                                    env=dict(fixture.env, GMUX_SOCKET=fixture.env["GMUX_SOCKET"] + ".stream"))
-            assert result.returncode == 3 and "already running or starting" in result.stderr, result
+        stream = fixture.env["GMUX_SOCKET"] + ".stream"
+        with Path(stream + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            env = dict(fixture.env, GMUX_SOCKET=stream)
+            start, attach = [subprocess.Popen([binary, *args], env=env, stderr=subprocess.PIPE, text=True)
+                             for args in (("serve", "--background"), ("rpc", '{"method":"local-daemon-start"}'))]
+            fixture.processes.extend((start, attach))
+            stdout, stderr = start.communicate(timeout=3)
+            assert start.returncode == 3 and "already running or starting" in stderr, (stdout, stderr)
+            time.sleep(.5)
+            assert attach.poll() is None, "Attach gave up during startup"
+        stdout, stderr = attach.communicate(timeout=3)
+        assert attach.returncode == 3 and "already running or starting" in stderr, (stdout, stderr)
         assert fixture.rpc("status")["pid"] == restarted["pid"]
 
     with scenario("stop waits for shutdown so another socket can immediately restart execution"):
