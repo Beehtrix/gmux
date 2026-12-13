@@ -293,7 +293,8 @@ control and viewport connections. GTK starts the sibling `gmux` executable;
 `gmux serve --background` starts its own executable. Both launch `serve` in a
 detached session with errors appended to `daemon.log`, and wait up to eight
 seconds for a compatible, non-quitting control handshake. Explicit starts reject
-competitors; GTK acquisition waits for the winner of the daemon's execution lock.
+competitors. GTK acquisition waits for a launcher on the same socket and fails
+if another socket owns the state directory.
 The shared duplicate-start error and process exit status live in
 `gmux-protocol::control`, so the daemon does not depend on client code.
 
@@ -305,7 +306,7 @@ only the process that caller launched. Local stop uses one async Hello handshake
 and watches the daemon with a pidfd
 before requesting shutdown, then waits asynchronously for process exit and lock
 release. Remote stop returns the remote control reply without a local process
-watch. The daemon owns its execution lock, listener creation, stale socket
+watch. The daemon owns its socket and state locks, listener creation, stale socket
 replacement, socket cleanup, checkpoint formats, and restoration. GTK organization
 and saved connections stay with their owners.
 

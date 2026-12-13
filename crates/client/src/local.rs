@@ -77,14 +77,22 @@ impl Launcher {
         } = self;
         let deadline = Instant::now() + timeout;
         let mut child = StartedChild(None);
+        let spawn = |command, competing| {
+            spawn_daemon(
+                command,
+                log_directory.clone(),
+                cancellation.cloned(),
+                competing,
+            )
+        };
         let result = async {
             if let Some(cancellation) = cancellation {
                 cancellation.check()?;
             }
             if existing == ExistingDaemon::Reject {
-                (command, child) =
-                    spawn_daemon(command, log_directory.clone(), cancellation.cloned()).await?;
+                (command, child) = spawn(command, false).await?;
             }
+            let mut competing = false;
             loop {
                 if let Some(cancellation) = cancellation {
                     cancellation.check()?;
@@ -118,8 +126,7 @@ impl Launcher {
                         return Ok(());
                     }
                 } else if child.0.is_none() {
-                    (command, child) =
-                        spawn_daemon(command, log_directory.clone(), cancellation.cloned()).await?;
+                    (command, child) = spawn(command, competing).await?;
                 }
                 if let Some(process) = child.0.as_mut()
                     && let Some(status) = process.try_wait()?
@@ -134,7 +141,7 @@ impl Launcher {
                     if existing == ExistingDaemon::Reject {
                         return Err(DaemonAlreadyRunning.into());
                     }
-                    // Another launcher won the execution lock. Wait for its handshake.
+                    competing = true;
                 }
                 anyhow::ensure!(Instant::now() < deadline, "Timed out starting daemon");
                 runtime::cancellable(cancellation, async {
@@ -163,6 +170,7 @@ async fn spawn_daemon(
     mut command: Command,
     log_directory: PathBuf,
     cancellation: Option<Cancellation>,
+    competing: bool,
 ) -> anyhow::Result<(Command, StartedChild)> {
     // Cancel queued work promptly. If fork/exec has already started, its child
     // guard still detaches and reaps execution when the result is dropped.
@@ -173,6 +181,13 @@ async fn spawn_daemon(
             use std::os::unix::fs::OpenOptionsExt;
             if let Some(cancellation) = &cancellation {
                 cancellation.check()?;
+            }
+            // Retry Hello while the winning launcher owns this socket. If only
+            // the state is busy, no daemon will appear here.
+            if competing
+                && storage::try_lock_daemon(&gmux_platform::unix::ipc::socket_path())?.is_none()
+            {
+                return Ok((command, StartedChild(None)));
             }
             let exe = Path::new(command.as_std().get_program());
             anyhow::ensure!(
@@ -259,7 +274,7 @@ async fn stop_after_hello(
         .and_then(|pid| i32::try_from(pid).ok())
         .ok_or_else(|| anyhow::anyhow!("Daemon handshake requires a process ID"))?;
     // Open before sending Stop to track this process through shutdown, including
-    // release of the execution lock, without looking up its PID again.
+    // release of the daemon locks, without looking up its PID again.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
     anyhow::ensure!(
         fd >= 0,

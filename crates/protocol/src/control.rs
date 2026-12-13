@@ -10,7 +10,7 @@ pub use replies::*;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// The daemon's execution lock is already held by another process.
+/// Another process owns the daemon socket or state directory.
 #[derive(Debug)]
 pub struct DaemonAlreadyRunning;
 
@@ -22,7 +22,7 @@ impl DaemonAlreadyRunning {
 impl std::fmt::Display for DaemonAlreadyRunning {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(
-            "The local daemon is already running or starting. Use gmux connection edit local to change its settings, or gmux stop before starting it again.",
+            "The local daemon is already running or starting. With the same GMUX_SOCKET, use gmux connection edit local to change its settings or gmux stop before restarting it.",
         )
     }
 }

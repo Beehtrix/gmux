@@ -48,10 +48,12 @@ gmux stop
 ```
 
 A background daemon writes errors to `daemon.log` in the Gmux configuration
-directory. Startup failures return a nonzero exit status. Both forms reject an
-already running or starting local daemon. `serve` accepts no listener or
-authentication overrides; use `gmux connection edit local` to change incoming
-access settings. These edits persist and apply immediately to a running daemon.
+directory. Both forms exit with status 3 if another daemon already owns the
+socket or state directory. Other startup failures also return a nonzero status.
+`serve` accepts no listener or authentication overrides. Use
+`gmux connection edit local` to change incoming access settings. These edits
+persist and apply immediately to a running daemon. Use the daemon's
+`GMUX_SOCKET` for edits while it owns the state directory.
 GTK starts or attaches to a daemon when local execution is requested. Detached
 starts and GTK acquisition wait up to eight seconds for readiness. Canceling a
 GTK acquisition leaves the daemon running. Reading

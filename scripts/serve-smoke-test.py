@@ -18,13 +18,13 @@ artifacts = Path(__file__).resolve().parent.parent / "artifacts"
 artifacts.mkdir(exist_ok=True)
 
 
-def launch(fixture, *args, success=True, background=True, timeout=12):
+def launch(fixture, *args, status=0, background=True, timeout=12):
     mode = ("--background",) if background else ()
     process = fixture.start(binary, "serve", *mode, *args,
                             cwd=fixture.path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     # A detached daemon must close the launcher's pipes.
     stdout, stderr = process.communicate(timeout=timeout)
-    assert (process.returncode == 0) == success, (mode, args, process.returncode, stdout, stderr)
+    assert process.returncode == status, (mode, args, process.returncode, stdout, stderr)
     return process.pid, stderr
 
 
@@ -38,7 +38,7 @@ def incoming(fixture, *args):
 with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixture() as client:
     with scenario("serve accepts launch options and rejects connection configuration flags"):
         for args in (("--listen-address", "127.0.0.1:0"), ("--auth", "none"), ("--token-file", "token")):
-            _, error = launch(fixture, *args, success=False)
+            _, error = launch(fixture, *args, status=2)
             assert "unexpected argument" in error, error
         assert not Path(fixture.env["GMUX_SOCKET"]).exists()
 
@@ -60,7 +60,7 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
 
     with scenario("duplicate starts fail and concurrent starts produce exactly one successful launcher"):
         for background in (False, True):
-            _, error = launch(fixture, success=False, background=background)
+            _, error = launch(fixture, status=3, background=background)
             assert "already running or starting" in error and "connection edit local" in error, error
             assert fixture.rpc("status")["pid"] == pid
             assert fixture.rpc("list")["tabs"][0]["id"] == tab["tab"]
@@ -73,28 +73,52 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
             if child.returncode == 0:
                 successes += 1
             else:
-                assert "already running or starting" in stderr, (stdout, stderr)
+                assert child.returncode == 3 and "already running or starting" in stderr, (stdout, stderr)
         assert successes == 1, successes
         restarted = fixture.rpc("status")
         assert restarted["pid"] != pid
         assert restarted["daemon"] == info["daemon"]
         assert len(fixture.rpc("list")["tabs"]) == 1
 
-    with scenario("stop waits for shutdown so serve can immediately restart execution"):
+    other_socket = str(fixture.path / "other")
+    alternate_env = dict(XDG_CONFIG_HOME=fixture.env["XDG_CONFIG_HOME"], GMUX_SOCKET=other_socket)
+    with scenario("a second socket cannot claim live state or edit it as offline"), \
+            AppFixture(env=alternate_env) as alternate:
+        before = (fixture.config / "execution.json").read_bytes()
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(other_socket + ".stream")
+        for background in (False, True):
+            _, error = launch(alternate, status=3, background=background, timeout=3)
+            assert "already running or starting" in error, error
+        acquire = subprocess.run([binary, "rpc", '{"method":"local-daemon-start"}'],
+                                 env=alternate.env, capture_output=True, text=True, timeout=3)
+        assert acquire.returncode == 3 and "already running or starting" in acquire.stderr, acquire
+        edit = subprocess.run([binary, "connection", "edit", "local", "--listen-address", "127.0.0.1:0"],
+                              env=alternate.env, capture_output=True, text=True, timeout=3)
+        assert edit.returncode == 1 and "GMUX_SOCKET" in edit.stderr, edit
+        assert not (fixture.config / "remote-access.json").exists()
+        assert not Path(other_socket).exists()
+        assert Path(other_socket + ".stream").is_socket(), "Rejected startup removed the stale stream"
+        assert fixture.rpc("status")["pid"] == restarted["pid"]
+        assert (fixture.config / "execution.json").read_bytes() == before
+
+    with scenario("stop waits for shutdown so another socket can immediately restart execution"):
         stopped = subprocess.run([str(binary), "stop"], env=fixture.env,
                                  capture_output=True, text=True, timeout=12, check=True)
         assert json.loads(stopped.stdout)["ok"]
         assert not Path(fixture.env["GMUX_SOCKET"]).exists()
+        fixture.env["GMUX_SOCKET"] = other_socket
         launch(fixture)
         assert fixture.rpc("status")["daemon"] == info["daemon"]
-        assert len(fixture.rpc("list")["tabs"]) == 1
+        restored = fixture.rpc("list")["tabs"][0]
+        assert restored["id"] == tab["tab"] and restored["panes"][0]["id"] == tab["pane"]
 
     with scenario("serve rejects a held startup lock before a control socket exists"):
         stop_daemon(fixture.env["GMUX_SOCKET"])
         with Path(fixture.env["GMUX_SOCKET"] + ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for background in (False, True):
-                _, error = launch(fixture, success=False, background=background, timeout=3)
+                _, error = launch(fixture, status=3, background=background, timeout=3)
                 assert "already running or starting" in error, error
             assert not Path(fixture.env["GMUX_SOCKET"]).exists()
         launch(fixture)
@@ -198,7 +222,7 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
         stop_daemon(fixture.env["GMUX_SOCKET"])
         saved = (fixture.config / "execution.json").read_bytes()
         (fixture.config / "execution.json").write_text("{invalid")
-        _, error = launch(fixture, success=False)
+        _, error = launch(fixture, status=1)
         assert "Daemon exited" in error and "daemon.log" in error, error
         assert "execution.json" in (fixture.config / "daemon.log").read_text()
         assert (fixture.config / "execution.json").read_text() == "{invalid"
