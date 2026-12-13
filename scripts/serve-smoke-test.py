@@ -9,6 +9,7 @@ import socket
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 
 from cargo_test_support import cargo_binary
 from daemon_test_support import stop_daemon
@@ -60,12 +61,22 @@ with AppFixture() as fixture:
             for suffix in ("", ".stream"):
                 os.link(fixture.env["GMUX_SOCKET"] + suffix, hardlink + suffix)
             Path(fixture.env["GMUX_SOCKET"] + ".lock").unlink()
-            clients = [subprocess.Popen([binary, "rpc", '{"method":"local-daemon-start"}'],
-                                        env=dict(fixture.env, GMUX_SOCKET=control),
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                       for control in (alias, hardlink, fixture.env["GMUX_SOCKET"])]
-            fixture.processes.extend(clients)
-            time.sleep(.65)
+            wrong = subprocess.run([binary, "rpc", '{"method":"local-daemon-start"}'],
+                                   env=dict(fixture.env, GMUX_SOCKET=alias + ".stream"),
+                                   capture_output=True, timeout=3)
+            assert wrong.returncode == 3, wrong
+            with ExitStack() as connections:
+                # Fill the control queue so aliases must also survive a rejected start.
+                for _ in range(32):
+                    peer = connections.enter_context(socket.socket(socket.AF_UNIX))
+                    peer.connect(hardlink)
+                    peer.sendall(b'{"method":"_hello"}\n')
+                clients = [subprocess.Popen([binary, "rpc", '{"method":"local-daemon-start"}'],
+                                            env=dict(fixture.env, GMUX_SOCKET=control),
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                           for control in (alias, hardlink, fixture.env["GMUX_SOCKET"])]
+                fixture.processes.extend(clients)
+                time.sleep(.65)
         for attach in clients:
             stdout, stderr = attach.communicate(timeout=3)
             assert attach.returncode == 0, (stdout, stderr)

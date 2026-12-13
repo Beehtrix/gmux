@@ -158,6 +158,8 @@ State lives under `$XDG_CONFIG_HOME/gmux/`, normally `~/.config/gmux/`:
 - `remote-access.json`: daemon-owned TCP listener settings.
 - `scrollback/`: daemon-owned terminal checkpoints.
 - `daemon.log`: startup and runtime errors.
+- `.control-socket` records the control socket’s device and inode so clients can
+  recognize aliases during startup.
 
 Missing state files use defaults. Invalid or unreadable JSON produces an error
 and remains untouched. Writers use a lock, a private temporary file, syncing,

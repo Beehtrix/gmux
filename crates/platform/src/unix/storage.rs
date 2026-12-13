@@ -43,8 +43,22 @@ fn try_lock(lock: File) -> std::io::Result<Option<File>> {
     }
 }
 
+const CONTROL_ID: &str = ".control-socket";
+
+fn socket_id(socket: &Path) -> std::io::Result<[u8; 16]> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let metadata = socket.metadata()?;
+    if !metadata.file_type().is_socket() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut id = [0; 16];
+    id[..8].copy_from_slice(&metadata.dev().to_le_bytes());
+    id[8..].copy_from_slice(&metadata.ino().to_le_bytes());
+    Ok(id)
+}
+
 pub struct DaemonStorage {
-    _state: DaemonState,
+    state: DaemonState,
     _socket: File,
 }
 
@@ -57,9 +71,28 @@ impl DaemonStorage {
         anyhow::ensure!(active.is_none(), "Daemon storage already active");
         *active = Some(state.path());
         Ok(Self {
-            _state: state,
+            state,
             _socket: socket,
         })
+    }
+
+    /// Publish the bound socket identity before restoration can block Hello.
+    pub fn record_control(&self, socket: &Path) -> anyhow::Result<()> {
+        let id = socket_id(socket)?;
+        let path = self.state.path().join(CONTROL_ID);
+        atomic_write_file_at(
+            &path,
+            |file| {
+                file.write_all(&id)?;
+                Ok(())
+            },
+            || {
+                if let Ok(metadata) = path.symlink_metadata() {
+                    anyhow::ensure!(metadata.is_file(), "Invalid control identity file");
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -72,6 +105,21 @@ impl Drop for DaemonStorage {
 /// A busy socket can still accept a client. A busy state directory alone
 /// means there is no daemon to attach to at this socket.
 pub fn socket_busy(socket: &Path, directory: &Path) -> anyhow::Result<bool> {
+    use std::io::Read;
+    // Hard links need not share a companion lock. A stale identity after a
+    // crash is harmless because the directory must still be locked.
+    let mut id = [0; 16];
+    if let Ok(actual) = socket_id(socket)
+        && let Ok(mut file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(directory.join(CONTROL_ID))
+        && file.read_exact(&mut id).is_ok()
+        && actual == id
+        && try_lock(File::open(directory)?)?.is_none()
+    {
+        return Ok(true);
+    }
     let target = std::fs::canonicalize(socket);
     Ok(try_lock_daemon(target.as_deref().unwrap_or(socket), directory)?.is_none())
 }

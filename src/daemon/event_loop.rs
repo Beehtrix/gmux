@@ -5,7 +5,7 @@ use crate::persistence::SaveMode;
 /// Run without initializing GTK or creating a graphics context.
 pub fn run() -> anyhow::Result<()> {
     let path = gmux_platform::unix::ipc::socket_path();
-    let _storage = storage::DaemonStorage::acquire(&path)?;
+    let storage = storage::DaemonStorage::acquire(&path)?;
     // Blocking these signals before spawning shells lets signalfd wake the poll loop.
     // Child shells restore their signal mask in portable-pty's exec setup.
     let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
@@ -23,7 +23,8 @@ pub fn run() -> anyhow::Result<()> {
     let media = crate::engine::kitty_media::enabled()
         .then(|| crate::engine::kitty_media::Loader::new(wake.clone()))
         .transpose()?;
-    let server = gmux_platform::unix::ipc::Server::start_at(path, wake.clone())?;
+    let server = gmux_platform::unix::ipc::Server::start_at(path.clone(), wake.clone())?;
+    storage.record_control(&path)?;
     let stream_path = gmux_platform::unix::ipc::companion_path(".stream");
     if stream_path.exists() {
         use std::os::unix::fs::FileTypeExt;
@@ -286,12 +287,6 @@ pub fn run() -> anyhow::Result<()> {
             match frontend.requests() {
                 Ok(requests) => {
                     for request in requests {
-                        if !frontend.attached
-                            && matches!(request.command, transport::StreamCommand::Invalid { .. })
-                        {
-                            connected = false;
-                            break;
-                        }
                         let pane = daemon.resolve_pane(request.pane).ok();
                         let attach = request.is_attach();
                         let clipboard_result = matches!(
