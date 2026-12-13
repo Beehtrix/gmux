@@ -3,6 +3,7 @@ use crate::{
     persistence::{Save, SavedExecution, Worker},
     session::TerminalSession,
 };
+use anyhow::Context;
 use gmux_platform::unix::storage;
 use gmux_protocol::{
     Cell, Frame,
@@ -217,76 +218,59 @@ impl Daemon {
                 eprintln!("Skipping duplicate saved IDs");
                 continue;
             }
-            let mut spawned = Vec::new();
-            let result = (|| -> anyhow::Result<()> {
-                for id in &ids {
-                    let directory = tab
-                        .directories
-                        .get(id)
-                        .filter(|p| p.is_dir())
-                        .cloned()
-                        .unwrap_or_else(gmux_platform::unix::paths::home);
-                    let checkpoint = scrollback.get(id).and_then(|name| {
-                        if checkpoint_panes >= crate::scrollback::MAX_PANES {
-                            eprintln!(
-                                "Skipping terminal checkpoint for pane {id}: restore pane limit reached"
-                            );
-                            return None;
-                        }
-                        checkpoint_panes += 1;
-                        match crate::scrollback::load(
-                            *id,
-                            name,
-                            crate::scrollback::MAX_TOTAL_BYTES - checkpoint_bytes,
-                        ) {
-                            Ok(pane) => {
-                                checkpoint_bytes += pane.snapshot.len();
-                                Some(pane)
-                            }
-                            Err(error) => {
-                                eprintln!("{error:#}");
-                                None
-                            }
-                        }
-                    });
-                    let session = TerminalSession::spawn(
-                        *id,
-                        tab.id,
-                        directory,
-                        CursorStyle::default(),
-                        &Theme::adwaita(true),
-                        checkpoint.as_ref(),
-                        daemon.limits,
-                    )?;
-                    if checkpoint.is_some()
-                        && let Some(name) = scrollback.get(id)
-                    {
-                        daemon.state.scrollback.insert(*id, name.clone());
+            for id in &ids {
+                let directory = tab
+                    .directories
+                    .get(id)
+                    .filter(|p| p.is_dir())
+                    .cloned()
+                    .unwrap_or_else(gmux_platform::unix::paths::home);
+                let checkpoint = scrollback.get(id).and_then(|name| {
+                    if checkpoint_panes >= crate::scrollback::MAX_PANES {
+                        eprintln!(
+                            "Skipping terminal checkpoint for pane {id}: restore pane limit reached"
+                        );
+                        return None;
                     }
-                    daemon.insert_session(session);
-                    spawned.push(*id);
+                    checkpoint_panes += 1;
+                    match crate::scrollback::load(
+                        *id,
+                        name,
+                        crate::scrollback::MAX_TOTAL_BYTES - checkpoint_bytes,
+                    ) {
+                        Ok(pane) => {
+                            checkpoint_bytes += pane.snapshot.len();
+                            Some(pane)
+                        }
+                        Err(error) => {
+                            eprintln!("{error:#}");
+                            None
+                        }
+                    }
+                });
+                let session = TerminalSession::spawn(
+                    *id,
+                    tab.id,
+                    directory,
+                    CursorStyle::default(),
+                    &Theme::adwaita(true),
+                    checkpoint.as_ref(),
+                    daemon.limits,
+                )
+                .with_context(|| {
+                    format!("Could not restore shell for pane {id} in tab {}", tab.id)
+                })?;
+                if checkpoint.is_some()
+                    && let Some(name) = scrollback.get(id)
+                {
+                    daemon.state.scrollback.insert(*id, name.clone());
                 }
-                Ok(())
-            })();
-            if let Err(e) = result {
-                for id in spawned {
-                    daemon.sessions.remove(&id);
-                }
-                eprintln!("Could not restore tab: {e}");
-                continue;
+                daemon.insert_session(session);
             }
             used.insert(tab.id);
             used.extend(ids);
             daemon.state.tabs.push(tab);
         }
-        daemon.state.last_id = daemon
-            .state
-            .last_id
-            .max(used.into_iter().max().unwrap_or(0));
-        daemon
-            .state
-            .scrollback
-            .retain(|id, _| daemon.sessions.contains_key(id));
         Ok(daemon)
     }
     fn metadata(session: &TerminalSession, unread_sequence: u64) -> Metadata {
