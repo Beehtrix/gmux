@@ -167,6 +167,10 @@ deltas, clipboard offers, clipboard clears, and heartbeat replies keep their
 stream order until disconnection. Clipboard reads from disconnected recipients
 are cancelled by the daemon's existing clipboard maintenance.
 
+After decoding or rejecting a command, each frontend reuses up to 128 KiB of
+command buffer capacity. Each pane retains up to 64 KiB per drained buffer
+for PTY writes and input deferred behind a clipboard reply.
+
 The optional allowance includes sent-screen cell and row-flag vector capacity,
 cell overflow text, and hyperlink storage. Shared cell overflow text is charged
 for every retained reference. The daemon evicts whole snapshots from streams with

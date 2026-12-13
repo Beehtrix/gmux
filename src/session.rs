@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const IDLE_INPUT: usize = 64 * 1024;
+
 fn grid_pixels(cells: u16, cell_size: u32, cell_subpixels: Option<u32>) -> u16 {
     let cells = u64::from(cells);
     let pixels = match cell_subpixels {
@@ -511,16 +513,20 @@ impl TerminalSession {
             "Native clipboard response exceeded reservation"
         );
         self.read_reservation.set(reserved - bytes.len());
-        if let Some(pty) = &self.pty {
-            pty.pending.borrow_mut().extend(bytes);
+        if let Some(pty) = &mut self.pty {
+            pty.pending.get_mut().extend(bytes);
         }
         if done {
             self.read_responding = false;
             self.read_reservation.set(0);
-            if let Some(pty) = &self.pty {
-                pty.pending
-                    .borrow_mut()
-                    .extend(self.after_response.borrow_mut().drain(..));
+            let after = self.after_response.get_mut();
+            if let Some(pty) = &mut self.pty {
+                pty.pending.get_mut().extend(after.as_slice());
+            }
+            if after.capacity() > IDLE_INPUT {
+                *after = Vec::new();
+            } else {
+                after.clear();
             }
         }
         Ok(done)
@@ -535,7 +541,7 @@ impl TerminalSession {
         self.read_responding = false;
         self.read_reservation.set(0);
         self.clipboard_queued.set(0);
-        self.after_response.borrow_mut().clear();
+        self.after_response.take();
         self.output_tail.clear();
     }
     pub(crate) fn user_paste(
@@ -620,12 +626,12 @@ impl TerminalSession {
                     self.read_responding = false;
                     self.read_reservation.set(0);
                     self.clipboard_queued.set(0);
-                    self.after_response.borrow_mut().clear();
-                    pty.pending.borrow_mut().clear();
+                    self.after_response.take();
+                    pty.pending.take();
                 }
             }
             let fd = pty.master.as_raw_fd().unwrap();
-            let mut pending = pty.pending.borrow_mut();
+            let pending = pty.pending.get_mut();
             let mut budget = 512 * 1024;
             while !pending.is_empty() && budget > 0 {
                 let (bytes, _) = pending.as_slices();
@@ -646,6 +652,9 @@ impl TerminalSession {
                 }
             }
             if pending.is_empty() && !self.read_responding {
+                if pending.capacity() > IDLE_INPUT {
+                    *pending = VecDeque::new();
+                }
                 self.clipboard_queued.set(0);
             }
             // Bound work per session so a noisy process cannot block its owner.
@@ -727,9 +736,9 @@ impl TerminalSession {
             self.read_responding = false;
             self.read_reservation.set(0);
             self.clipboard_queued.set(0);
-            self.after_response.borrow_mut().clear();
+            self.after_response.take();
             if let Some(pty) = &self.pty {
-                pty.pending.borrow_mut().clear();
+                pty.pending.take();
             }
             self.engine.clear_progress();
             self.engine.program_status_mut().end_execution();
@@ -1207,10 +1216,11 @@ mod tests {
         session
             .user_paste(Destination::Clipboard, &["text/plain".into()])
             .unwrap();
+        session.send_with_enter(&data, true).unwrap();
         assert!(!session.after_response.borrow().is_empty());
         assert_eq!(session.pty.as_ref().unwrap().pending.borrow().len(), prefix);
         while !session.step_read().unwrap() {}
-        assert!(session.after_response.borrow().is_empty());
+        assert_eq!(session.after_response.borrow().capacity(), 0);
         let bytes: Vec<_> = session
             .pty
             .as_ref()
@@ -1224,6 +1234,7 @@ mod tests {
         assert!(bytes[..end].starts_with(b"\x1b]52;c;"));
         assert!(bytes[end + 1..].starts_with(b"\x1b]5522;"));
         assert!(bytes[end + 1..].windows(4).any(|s| s == b":pw="));
+        assert!(bytes.strip_suffix(b"\r").unwrap().ends_with(&data));
     }
 
     #[test]
@@ -1318,7 +1329,12 @@ mod tests {
         wait_for(|| notification(&mut session, "ready"));
         session.resize((40, 3), (8, 16), (320, 48), None).unwrap();
         session.send_text("go", true).unwrap();
+        let capacity = session.pty.as_ref().unwrap().pending.borrow().capacity();
         wait_for(|| notification(&mut session, "finished"));
+        assert_eq!(
+            session.pty.as_ref().unwrap().pending.borrow().capacity(),
+            capacity
+        );
         assert!(!session.exited());
         assert_eq!(session.size(), (40, 3));
         assert_eq!(session.title(), "Detached worker");
@@ -1414,13 +1430,13 @@ mod tests {
             r"
             stty raw -echo
             printf '\033]9;ready\007'
-            dd bs=65536 count=1 iflag=fullblock status=none > input
+            dd bs=131072 count=1 iflag=fullblock status=none > input
             printf '\033]9;input-received\007'
             dd bs=1 count=1 status=none > /dev/null
         ",
         );
         wait_for(|| notification(&mut session, "ready"));
-        let bytes: Vec<_> = (0..65536).map(|i| (i % 251) as u8).collect();
+        let bytes: Vec<_> = (0..131072).map(|i| (i % 251) as u8).collect();
         {
             let mut pending = session.pty.as_ref().unwrap().pending.borrow_mut();
             *pending = VecDeque::with_capacity(bytes.len());
@@ -1436,6 +1452,7 @@ mod tests {
         }
         wait_for(|| notification(&mut session, "input-received"));
         assert_eq!(std::fs::read(directory.0.join("input")).unwrap(), bytes);
+        assert_eq!(session.pty.as_ref().unwrap().pending.borrow().capacity(), 0);
     }
 
     #[test]
