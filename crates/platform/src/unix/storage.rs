@@ -2,7 +2,7 @@
 use serde::Serialize;
 use std::{
     fs::{File, OpenOptions, TryLockError},
-    os::unix::{fs::OpenOptionsExt, net::UnixDatagram},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -28,7 +28,9 @@ fn open_lock(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .mode(0o600)
         .open(path)
 }
@@ -88,7 +90,7 @@ fn try_lock_daemon(socket: &Path, directory: &Path) -> anyhow::Result<Option<(Fi
 
 pub struct DaemonState {
     directory: File,
-    _location: UnixDatagram,
+    _location: Option<File>,
 }
 
 impl DaemonState {
@@ -100,20 +102,23 @@ impl DaemonState {
 }
 
 pub fn try_lock_daemon_state(directory: &Path) -> std::io::Result<Option<DaemonState>> {
-    use std::os::{
-        linux::net::SocketAddrExt,
-        unix::{fs::MetadataExt, net::SocketAddr},
-    };
+    use std::io::ErrorKind;
     std::fs::create_dir_all(directory)?;
-    // Reserve the gmux name across replacements without writing to its parent.
-    // The directory lock also covers aliases and separate network namespaces.
-    let parent = directory.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let metadata = parent.metadata()?;
-    let name = format!("gmux-state-{}-{}", metadata.dev(), metadata.ino());
-    let address = SocketAddr::from_abstract_name(name)?;
-    let location = match UnixDatagram::bind_addr(&address) {
-        Ok(socket) => socket,
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => return Ok(None),
+    // The directory lock protects the actual saved files. Reserve the name
+    // across replacements where the parent permits creating a sibling.
+    let location = match open_lock(&directory.with_file_name(".gmux-owner")) {
+        Ok(file) => match try_lock(file)? {
+            Some(lock) => Some(lock),
+            None => return Ok(None),
+        },
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            None
+        }
         Err(error) => return Err(error),
     };
     Ok(

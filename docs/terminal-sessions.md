@@ -238,6 +238,7 @@ requests. The GTK client CLI routes its commands there when the frontend is runn
 The daemon CLI always addresses the daemon socket directly.
 Execution commands remain available after a frontend crash. Sockets are owner-only.
 Each daemon exclusively owns its socket and state directory until shutdown.
+When the parent is writable, `$XDG_CONFIG_HOME/.gmux-owner` also reserves the directory name.
 Stop the daemon before replacing the directory. A running daemon continues
 saving to the directory it opened at startup.
 To run independent daemons, give each a distinct `GMUX_SOCKET` and
