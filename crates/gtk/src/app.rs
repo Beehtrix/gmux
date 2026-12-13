@@ -394,7 +394,7 @@ pub fn run(
         "directory",
         glib::Char::from(0),
         glib::OptionFlags::NONE,
-        glib::OptionArg::String,
+        glib::OptionArg::Filename,
         "Open a new tab in this directory",
         Some("PATH"),
     );
@@ -459,10 +459,9 @@ pub fn run(
             .unwrap_or(false);
         let directory = command
             .options_dict()
-            .lookup::<String>("directory")
+            .lookup::<PathBuf>("directory")
             .ok()
-            .flatten()
-            .map(PathBuf::from);
+            .flatten();
         let connection = command
             .options_dict()
             .lookup::<String>("connection")
@@ -534,19 +533,19 @@ pub fn run(
             glib::ControlFlow::Break
         });
     }
-    let mut arguments = vec!["gmux-gtk".to_string()];
+    let mut arguments = vec![std::ffi::OsString::from("gmux-gtk")];
     if new_window {
         arguments.push("--new-window".into());
     }
     if let Some(connection) = connection {
         arguments.push("--connection".into());
-        arguments.push(connection);
+        arguments.push(connection.into());
     }
     if let Some(directory) = directory {
         arguments.push("--directory".into());
-        arguments.push(directory.to_string_lossy().into_owned());
+        arguments.push(directory.into_os_string());
     }
-    let code = application.run_with_args(&arguments);
+    let code = application.run_with_args_os(&arguments);
     let windows = owner.windows.borrow_mut().drain(..).collect::<Vec<_>>();
     for ui in windows {
         ui.tabs.borrow_mut().clear();

@@ -25,7 +25,11 @@ use gmux_client::{
     ipc,
 };
 use gmux_protocol::{control::pane_method, theme};
-use std::path::PathBuf;
+use std::{
+    ffi::{OsStr, OsString},
+    os::unix::ffi::OsStrExt,
+    path::PathBuf,
+};
 
 #[derive(Parser)]
 #[command(
@@ -117,7 +121,7 @@ enum WorkspaceCommand {
         directory: Option<PathBuf>,
         /// Starting directory for a connection; repeat for multiple connections.
         #[arg(long, value_name = "CONNECTION=PATH")]
-        connection_directory: Vec<String>,
+        connection_directory: Vec<OsString>,
     },
     /// Edit a workspace name and starting directories.
     Edit {
@@ -129,13 +133,13 @@ enum WorkspaceCommand {
         directory: Option<PathBuf>,
         /// Starting directory for a connection; use CONNECTION=~ to reset to home.
         #[arg(long, value_name = "CONNECTION=PATH")]
-        connection_directory: Vec<String>,
+        connection_directory: Vec<OsString>,
     },
     /// Remove a workspace and keep its tabs open.
     Remove { id: u64 },
 }
 fn workspace_directories(
-    values: &[String],
+    values: &[OsString],
 ) -> anyhow::Result<std::collections::BTreeMap<gmux_protocol::model::DaemonId, PathBuf>> {
     let mut directories = std::collections::BTreeMap::new();
     if values.is_empty() {
@@ -155,10 +159,14 @@ fn workspace_directories(
         choices.push(local);
     }
     for value in values {
-        let (name, path) = value
-            .split_once('=')
-            .filter(|(_, path)| !path.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Expected CONNECTION=PATH"))?;
+        let mut parts = value.as_bytes().splitn(2, |&byte| byte == b'=');
+        let name = std::str::from_utf8(parts.next().unwrap())?;
+        let path = OsStr::from_bytes(
+            parts
+                .next()
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| anyhow::anyhow!("Expected CONNECTION=PATH"))?,
+        );
         let connection = choices
             .iter()
             .find(|connection| {
@@ -275,10 +283,8 @@ fn main() -> anyhow::Result<()> {
                             workspaces.iter().find(|workspace| workspace["id"] == id)
                         })
                         .ok_or_else(|| anyhow::anyhow!("Workspace {id} does not exist"))?;
-                    let mut directories: std::collections::BTreeMap<
-                        gmux_protocol::model::DaemonId,
-                        PathBuf,
-                    > = serde_json::from_value(definition["directories"].clone())?;
+                    let mut directories =
+                        model::workspace_directories::deserialize(&definition["directories"])?;
                     directories.extend(workspace_directories(&connection_directory)?);
                     serde_json::to_value(LayoutCommand::WorkspaceEdit {
                         workspace: id,

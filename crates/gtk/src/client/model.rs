@@ -1,3 +1,4 @@
+use gmux_protocol::directory::Directory;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -242,6 +243,7 @@ impl TabFilter {
 pub struct WorkspaceDefinition {
     pub id: u64,
     pub name: String,
+    #[serde(with = "workspace_directories")]
     pub directories: BTreeMap<DaemonId, PathBuf>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -378,22 +380,65 @@ mod directories {
     ) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let mut seq = serializer.serialize_seq(Some(value.len()))?;
-        for entry in value {
-            seq.serialize_element(&entry)?;
+        for (pane, path) in value {
+            seq.serialize_element(&(pane, Directory(path)))?;
         }
         seq.end()
     }
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> Result<HashMap<PaneRef, PathBuf>, D::Error> {
-        let entries = Vec::<(PaneRef, PathBuf)>::deserialize(deserializer)?;
+        let entries = Vec::<(PaneRef, Directory)>::deserialize(deserializer)?;
         let mut result = HashMap::with_capacity(entries.len());
-        for (pane, path) in entries {
+        for (pane, Directory(path)) in entries {
             if result.insert(pane, path).is_some() {
                 return Err(serde::de::Error::custom("Duplicate pane directory"));
             }
         }
         Ok(result)
+    }
+}
+
+pub mod workspace_directories {
+    use super::*;
+    type Paths = BTreeMap<DaemonId, PathBuf>;
+
+    pub fn serialize<S: serde::Serializer>(
+        paths: &Paths,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(paths.iter().map(|(id, path)| (id, Directory(path))))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Paths, D::Error> {
+        Ok(BTreeMap::<DaemonId, Directory>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(id, Directory(path))| (id, path))
+            .collect())
+    }
+
+    #[derive(Serialize)]
+    pub struct Ref<'a>(#[serde(serialize_with = "serialize")] pub &'a Paths);
+
+    pub mod optional {
+        use super::*;
+
+        pub fn serialize<S: serde::Serializer>(
+            paths: &Option<Paths>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            paths.as_ref().map(Ref).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<Paths>, D::Error> {
+            #[derive(Deserialize)]
+            struct Owned(#[serde(deserialize_with = "super::deserialize")] Paths);
+            Ok(Option::<Owned>::deserialize(deserializer)?.map(|paths| paths.0))
+        }
     }
 }
 #[cfg(test)]

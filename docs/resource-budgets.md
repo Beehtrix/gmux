@@ -39,7 +39,8 @@ overflow text and Arc counters, binary clipboard and image payloads, and queue t
 storage. Encoded length alone does not bound decoded storage. Before typed JSON
 parsing, an allocation-free scan checks a conservative bound for the current
 stream payload schemas. It charges encoded strings, escape scratch, typed
-objects, vector growth, boxed trees, and temporary hash maps. The record kind
+objects, vector growth, boxed trees, and directory hash tables. Base64
+directories decode directly into their owned path buffers. The record kind
 selects a concrete payload before JSON decoding, without an untyped enum buffer.
 Clipboard-read envelopes also decode directly into typed fields. Unknown
 cross-kind fields are rejected. The clipboard deserializer checks descriptor

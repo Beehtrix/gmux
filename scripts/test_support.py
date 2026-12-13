@@ -1,4 +1,5 @@
 """Shared socket calls, waits, accessibility traversal, and private app fixtures."""
+from base64 import b64encode
 import json
 from contextlib import contextmanager
 import os
@@ -10,6 +11,14 @@ import threading
 import time
 
 from daemon_test_support import stop_daemon
+
+
+def directory_value(path):
+    raw = os.fsencode(path)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"unix_base64": b64encode(raw).decode("ascii")}
 
 
 def native_check(name, *flags):

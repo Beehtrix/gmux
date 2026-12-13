@@ -19,7 +19,7 @@ pub use requests::{
     StreamRequest,
 };
 
-pub const VERSION: u32 = 54;
+pub const VERSION: u32 = 55;
 /// A zero-length record acknowledges a connection heartbeat without a viewport.
 pub const HEARTBEAT_REPLY: &[u8; 4] = &[0; 4];
 pub const MAX_PASTE: usize = 4 * 1024 * 1024;
@@ -76,6 +76,7 @@ pub fn cache_row_limit(cols: usize) -> usize {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
     pub id: u64,
+    #[serde(with = "crate::directory")]
     pub directory: PathBuf,
     pub title: String,
     pub size: (u16, u16),
@@ -95,6 +96,7 @@ pub struct Metadata {
 #[serde(deny_unknown_fields)]
 pub struct GitMetadata {
     pub id: u64,
+    #[serde(with = "crate::directory")]
     pub directory: PathBuf,
     pub branch: String,
 }
@@ -1379,14 +1381,9 @@ mod tests {
         let mut encoded = Vec::new();
         packet.encode_into(&mut encoded).unwrap();
         let original = encoded.clone();
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            packet.as_pane_mut().unwrap().header.meta.directory =
-                std::ffi::OsString::from_vec(vec![0xff]).into();
-            assert!(packet.encode_into(&mut encoded).is_err());
-            assert_eq!(encoded, original);
-        }
+        packet.as_pane_mut().unwrap().header.meta.directory = "/tmp/\0".into();
+        assert!(packet.encode_into(&mut encoded).is_err());
+        assert_eq!(encoded, original);
 
         packet.as_pane_mut().unwrap().header.meta.directory = "/tmp".into();
         let invalid = offer(&[("text/plain", &vec![b'x'; MAX_PACKET])]);

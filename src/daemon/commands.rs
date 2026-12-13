@@ -2,6 +2,7 @@
 use super::*;
 use crate::persistence::{SaveMode, SaveResult};
 use gmux_protocol::control::*;
+use gmux_protocol::directory::Directory;
 
 pub(super) struct ControlRequest {
     pub(super) body: Request,
@@ -407,7 +408,7 @@ impl Daemon {
                     "version": transport::VERSION,
                     "daemon": self.id,
                     "hostname": gmux_platform::unix::machine::hostname(),
-                    "home_directory": gmux_platform::unix::paths::home(),
+                    "home_directory": Directory(gmux_platform::unix::paths::home()),
                     "machine_kind": gmux_platform::unix::machine::machine_kind(),
                     "bound_address": self.remote_access.bound_address(),
                     "pid": std::process::id(),
@@ -561,7 +562,15 @@ impl Daemon {
         Ok(Mutation::unchanged(value?))
     }
     fn hello(&self) -> Value {
-        json!({"version":transport::VERSION,"daemon":self.id,"pid":std::process::id(),"machine_kind":gmux_platform::unix::machine::machine_kind(),"hostname":gmux_platform::unix::machine::hostname(),"home_directory":gmux_platform::unix::paths::home(),"quitting":self.quitting})
+        json!({
+            "version": transport::VERSION,
+            "daemon": self.id,
+            "pid": std::process::id(),
+            "machine_kind": gmux_platform::unix::machine::machine_kind(),
+            "hostname": gmux_platform::unix::machine::hostname(),
+            "home_directory": Directory(gmux_platform::unix::paths::home()),
+            "quitting": self.quitting,
+        })
     }
 }
 

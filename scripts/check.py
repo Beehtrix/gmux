@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-HEADLESS = ["serve", "daemon", "mutation", "ownership", "remote", "remote-transport", "git", "multi-client", "visibility", "frontend-input", "daemon-resource", "scrollback", "scrollback-limits", "compression", "progress", "hyperlinks", "clipboard", "clipboard-read", "shell", "program-status", "text-blink", "grapheme", "glyphs", "graphics", "graphics-local"]
+HEADLESS = ["serve", "daemon", "directories", "mutation", "ownership", "remote", "remote-transport", "git", "multi-client", "visibility", "frontend-input", "daemon-resource", "scrollback", "scrollback-limits", "compression", "progress", "hyperlinks", "clipboard", "clipboard-read", "shell", "program-status", "text-blink", "grapheme", "glyphs", "graphics", "graphics-local"]
 DESKTOP = ["local-execution", "smoke", "multi-window", "visibility-ui", "remote-window", "remotes-ui", "terminal-input", "terminal-feedback", "notifications", "renderer", "progress-ui", "program-status-ui", "clipboard-ui", "clipboard-read-ui"]
 
 parser = argparse.ArgumentParser(description=__doc__)

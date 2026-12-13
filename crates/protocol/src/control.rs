@@ -69,6 +69,7 @@ pub enum ExecutionRequest<P = u64, T = u64> {
     },
     Stop,
     New {
+        #[serde(default, with = "crate::directory::optional")]
         directory: Option<PathBuf>,
         name: Option<String>,
     },
@@ -167,6 +168,7 @@ impl ExecutionRequest {
 #[serde(tag = "method", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Command<P = u64, T = u64> {
     New {
+        #[serde(default, with = "crate::directory::optional")]
         directory: Option<PathBuf>,
         name: Option<String>,
     },
@@ -415,6 +417,7 @@ impl From<CommandOutput> for CommandResult {
 #[serde(deny_unknown_fields)]
 pub struct CommandReply {
     pub daemon: crate::model::DaemonId,
+    #[serde(with = "crate::directory")]
     pub home_directory: PathBuf,
     pub machine_kind: crate::model::MachineKind,
     pub hostname: String,

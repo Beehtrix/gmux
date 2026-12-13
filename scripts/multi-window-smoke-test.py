@@ -16,7 +16,7 @@ from gi.repository import Gio, GioUnix
 from clipboard_test_support import check_html
 from progress_test_support import ProgressProbe
 from cargo_test_support import cargo_binary
-from test_support import AppFixture, assert_stays, scenario, stop_process, wait_for
+from test_support import AppFixture, assert_stays, directory_value, scenario, stop_process, wait_for
 from wayland_test_support import ensure_wayland_session, WaylandInput
 
 ensure_wayland_session()
@@ -401,8 +401,11 @@ app.run()
         fixture.rpc("detach")
         assert app.wait(timeout=8) == 0
         previous = {t["id"] for t in fixture.rpc("list")["tabs"]}
+        directory = fixture.path / os.fsdecode(b"startup-\xff")
+        directory.mkdir()
+        (fixture.path / "startup-\ufffd").mkdir()
         started = time.monotonic()
-        app = fixture.start_app(cargo_binary("gmux-gtk"), "--directory", str(fixture.path), stdout=log, stderr=log)
+        app = fixture.start_app(cargo_binary("gmux-gtk"), "--directory", directory, stdout=log, stderr=log)
         first = fixture.rpc("windows")["windows"][0]["id"]
         created = wait_for(lambda: next((t for t in state(first)["tabs"] if t["id"] not in previous), None))
         wait_for(lambda: state(first)["active_tab"] == created["id"])
@@ -410,7 +413,7 @@ app.run()
         created = next(t for t in view["tabs"] if t["id"] == created["id"])
         assert view["filter"] == {"workspace": kept}
         assert created["workspace"] == kept and created["visible"]
-        assert created["panes"][0]["directory"] == str(fixture.path), "The workspace default replaced the explicit directory"
+        assert created["panes"][0]["directory"] == directory_value(directory), created
         (artifacts / "directory-startup.json").write_text(json.dumps(dict(elapsed_ms=(time.monotonic() - started) * 1000), indent=2) + "\n")
 
         relative = fixture.path / "relative-launch"
@@ -432,6 +435,14 @@ app.run()
         assert opened["workspace"] == kept and opened["visible"]
         assert opened["panes"][0]["directory"] == str(relative)
         assert state(first)["active_tab"] == created["id"], "Opening a directory in a new window changed the first window's selection"
+        nested = directory / os.fsdecode(b"nested-\xfe")
+        nested.mkdir()
+        launcher = fixture.start(cargo_binary("gmux-gtk"), "--directory", nested.name, cwd=directory,
+                                 stdout=log, stderr=log)
+        assert launcher.wait(timeout=8) == 0
+        known = previous | {created["id"], opened["id"]}
+        launched = wait_for(lambda: next((t for t in state(second)["tabs"] if t["id"] not in known), None))
+        assert launched["panes"][0]["directory"] == directory_value(nested), launched
         for window in (first, second):
             fixture.rpc("detach", window=window)
         assert app.wait(timeout=8) == 0
