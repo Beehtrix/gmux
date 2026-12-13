@@ -286,6 +286,12 @@ pub fn run() -> anyhow::Result<()> {
             match frontend.requests() {
                 Ok(requests) => {
                     for request in requests {
+                        if !frontend.attached
+                            && matches!(request.command, transport::StreamCommand::Invalid { .. })
+                        {
+                            connected = false;
+                            break;
+                        }
                         let pane = daemon.resolve_pane(request.pane).ok();
                         let attach = request.is_attach();
                         let clipboard_result = matches!(

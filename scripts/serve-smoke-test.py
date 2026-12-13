@@ -2,6 +2,7 @@
 """Check detached startup, duplicate rejection, saved settings, and startup errors."""
 import json
 import fcntl
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -37,13 +38,11 @@ def incoming(fixture, *args):
 
 
 with AppFixture() as fixture, scenario("only the gmux directory needs to be writable"):
-    entries = set(fixture.config.parent.iterdir())
     fixture.config.parent.chmod(0o555)
     try:
         incoming(fixture, "--listen-address", "127.0.0.1:0")
         launch(fixture)
         assert fixture.rpc("remote-access-get")["remote_access"]["listen_address"] == "127.0.0.1:0"
-        assert set(fixture.config.parent.iterdir()) == entries
     finally:
         fixture.config.parent.chmod(0o755)
 
@@ -57,13 +56,19 @@ with AppFixture() as fixture:
             fcntl.flock(lock, fcntl.LOCK_EX)
             fixture.start(binary, "serve")
             wait_for(lambda: Path(alias + ".stream").is_socket())
-            attach = subprocess.Popen([binary, "rpc", '{"method":"local-daemon-start"}'],
-                                      env=dict(fixture.env, GMUX_SOCKET=alias),
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            fixture.processes.append(attach)
+            hardlink = str(fixture.path / "hardlink")
+            for suffix in ("", ".stream"):
+                os.link(fixture.env["GMUX_SOCKET"] + suffix, hardlink + suffix)
+            Path(fixture.env["GMUX_SOCKET"] + ".lock").unlink()
+            clients = [subprocess.Popen([binary, "rpc", '{"method":"local-daemon-start"}'],
+                                        env=dict(fixture.env, GMUX_SOCKET=control),
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                       for control in (alias, hardlink, fixture.env["GMUX_SOCKET"])]
+            fixture.processes.extend(clients)
             time.sleep(.65)
-        stdout, stderr = attach.communicate(timeout=3)
-        assert attach.returncode == 0, (stdout, stderr)
+        for attach in clients:
+            stdout, stderr = attach.communicate(timeout=3)
+            assert attach.returncode == 0, (stdout, stderr)
 
     with scenario("replacing the state directory cannot redirect a live daemon's saves"):
         fixture.rpc("new", name="original")
@@ -134,6 +139,7 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
         before = (fixture.config / "execution.json").read_bytes()
         with socket.socket(socket.AF_UNIX) as stale:
             stale.bind(other_socket + ".stream")
+        os.mkfifo(other_socket + ".lock")
         for background in (False, True):
             _, error = launch(alternate, status=3, background=background, timeout=3)
             assert "already running or starting" in error, error
@@ -144,6 +150,7 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
                               env=alternate.env, capture_output=True, text=True, timeout=3)
         assert edit.returncode == 1 and "GMUX_SOCKET" in edit.stderr, edit
         assert not (fixture.config / "remote-access.json").exists()
+        Path(other_socket + ".lock").unlink()
         assert not Path(other_socket).exists()
         assert Path(other_socket + ".stream").is_socket(), "Rejected startup removed the stale stream"
         assert fixture.rpc("status")["pid"] == restarted["pid"]

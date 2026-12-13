@@ -122,7 +122,7 @@ impl Launcher {
                         cancellation,
                     ) => reply,
                     Err(error) = check_stalled_handshake(&endpoint, &log_directory),
-                        if child.0.is_none() => return Err(error),
+                        if competing && child.0.is_none() => return Err(error),
                 };
                 if let Ok(value) = hello {
                     if existing == ExistingDaemon::Reject
@@ -168,8 +168,8 @@ impl Launcher {
 }
 
 async fn check_stalled_handshake(endpoint: &Endpoint, directory: &Path) -> anyhow::Result<()> {
-    // A competing launcher can briefly hold the socket lock while another
-    // daemon owns the state. Keep the original Hello in flight during retries.
+    // Only a rejected start confirms contention. A slow initial Hello can
+    // use a socket alias with no companion lock of its own.
     if let Endpoint::Unix { control, .. } = endpoint {
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
