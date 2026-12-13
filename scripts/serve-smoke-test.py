@@ -36,6 +36,18 @@ def incoming(fixture, *args):
     return json.loads(result.stdout)
 
 
+with AppFixture() as fixture, scenario("only the gmux directory needs to be writable"):
+    entries = set(fixture.config.parent.iterdir())
+    fixture.config.parent.chmod(0o555)
+    try:
+        incoming(fixture, "--listen-address", "127.0.0.1:0")
+        launch(fixture)
+        assert fixture.rpc("remote-access-get")["remote_access"]["listen_address"] == "127.0.0.1:0"
+        assert set(fixture.config.parent.iterdir()) == entries
+    finally:
+        fixture.config.parent.chmod(0o755)
+
+
 with AppFixture() as fixture:
     with scenario("a socket alias attaches while the daemon is still restoring"):
         alias = str(fixture.path / "alias")
@@ -275,7 +287,7 @@ with AppFixture(env={"DISPLAY": "", "WAYLAND_DISPLAY": ""}) as fixture, AppFixtu
         (fixture.config / "execution.json").write_text("{invalid")
         _, error = launch(fixture, status=1)
         assert "Daemon exited" in error and "daemon.log" in error, error
-        assert "execution.json" in (fixture.config / "daemon.log").read_text()
+        assert str(fixture.config / "execution.json") in (fixture.config / "daemon.log").read_text()
         assert (fixture.config / "execution.json").read_text() == "{invalid"
         assert not Path(fixture.env["GMUX_SOCKET"]).exists()
         assert not Path(fixture.env["GMUX_SOCKET"] + ".stream").exists()

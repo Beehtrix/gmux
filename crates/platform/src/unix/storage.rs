@@ -2,7 +2,7 @@
 use serde::Serialize;
 use std::{
     fs::{File, OpenOptions, TryLockError},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::{fs::OpenOptionsExt, net::UnixDatagram},
     path::{Path, PathBuf},
 };
 
@@ -88,7 +88,7 @@ fn try_lock_daemon(socket: &Path, directory: &Path) -> anyhow::Result<Option<(Fi
 
 pub struct DaemonState {
     directory: File,
-    _location: File,
+    _location: UnixDatagram,
 }
 
 impl DaemonState {
@@ -100,10 +100,21 @@ impl DaemonState {
 }
 
 pub fn try_lock_daemon_state(directory: &Path) -> std::io::Result<Option<DaemonState>> {
+    use std::os::{
+        linux::net::SocketAddrExt,
+        unix::{fs::MetadataExt, net::SocketAddr},
+    };
     std::fs::create_dir_all(directory)?;
-    // The sibling lock survives replacement. The directory lock covers aliases.
-    let Some(location) = try_lock(open_lock(&directory.with_file_name(".gmux-owner"))?)? else {
-        return Ok(None);
+    // Reserve the gmux name across replacements without writing to its parent.
+    // The directory lock also covers aliases and separate network namespaces.
+    let parent = directory.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let metadata = parent.metadata()?;
+    let name = format!("gmux-state-{}-{}", metadata.dev(), metadata.ino());
+    let address = SocketAddr::from_abstract_name(name)?;
+    let location = match UnixDatagram::bind_addr(&address) {
+        Ok(socket) => socket,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => return Ok(None),
+        Err(error) => return Err(error),
     };
     Ok(
         try_lock(File::open(directory)?)?.map(|directory| DaemonState {
@@ -113,6 +124,20 @@ pub fn try_lock_daemon_state(directory: &Path) -> std::io::Result<Option<DaemonS
     )
 }
 
+/// Resolve the directory descriptor while it is live, even for a missing file.
+pub fn diagnostic_path(path: &Path) -> PathBuf {
+    let descriptors = Path::new("/proc/self/fd");
+    if let Ok(relative) = path.strip_prefix(descriptors) {
+        let mut parts = relative.iter();
+        if let Some(fd) = parts.next() {
+            let root =
+                std::fs::read_link(descriptors.join(fd)).unwrap_or_else(|_| configured_directory());
+            return root.join(parts.as_path());
+        }
+    }
+    path.to_owned()
+}
+
 pub fn load<T: serde::de::DeserializeOwned + Default>(name: &str) -> anyhow::Result<T> {
     load_at(&config_dir().join(name))
 }
@@ -120,10 +145,10 @@ pub fn load_at<T: serde::de::DeserializeOwned + Default>(path: &Path) -> anyhow:
     use anyhow::Context;
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| {
-            format!("Could not load {}. The file is unchanged. Repair it or move it aside to start with defaults", path.display())
+            format!("Could not load {}. The file is unchanged. Repair it or move it aside to start with defaults", diagnostic_path(path).display())
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        Err(error) => Err(error).with_context(|| format!("Could not read {}", path.display())),
+        Err(error) => Err(error).with_context(|| format!("Could not read {}", diagnostic_path(path).display())),
     }
 }
 pub fn save<T: Serialize + serde::de::DeserializeOwned + Default>(

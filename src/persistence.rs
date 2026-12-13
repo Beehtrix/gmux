@@ -24,7 +24,7 @@ fn identity_at(path: &Path) -> anyhow::Result<DaemonId> {
     anyhow::ensure!(
         !path.exists(),
         "Invalid daemon identity in {}",
-        path.display()
+        storage::diagnostic_path(path).display()
     );
     let id = gmux_platform::unix::identity::daemon_id()?;
     storage::save_locked_at(path, &Some(id))?;
