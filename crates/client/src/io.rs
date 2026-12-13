@@ -80,7 +80,7 @@ pub(crate) async fn read_json(
     reader: &mut (impl AsyncBufRead + Unpin),
     limit: usize,
 ) -> anyhow::Result<serde_json::Value> {
-    Ok(serde_json::from_slice(
+    Ok(gmux_protocol::json::parse(
         &read_json_bytes(reader, limit).await?,
     )?)
 }

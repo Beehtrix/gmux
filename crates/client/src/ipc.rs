@@ -187,7 +187,7 @@ impl Endpoint {
     }
     async fn call_unix(control: &std::path::Path, body: Value) -> anyhow::Result<Value> {
         let bytes = Self::call_unix_bytes(control, &body).await?;
-        let value = serde_json::from_slice(&bytes)?;
+        let value = gmux_protocol::json::parse(&bytes)?;
         gmux_protocol::network::check_error(&value)?;
         Ok(value)
     }

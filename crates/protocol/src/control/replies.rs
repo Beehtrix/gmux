@@ -138,7 +138,7 @@ impl ExecutionRequest {
             | Self::Rename { .. }
             | Self::ResetName { .. } => Reply::Snapshot(serde_json::from_slice(bytes)?),
             Self::List => Reply::List(serde_json::from_slice(bytes)?),
-            Self::Status => Reply::Status(serde_json::from_slice(bytes)?),
+            Self::Status => Reply::Status(crate::json::parse(bytes)?),
             Self::Scrollback { .. } => Reply::Scrollback(serde_json::from_slice(bytes)?),
             Self::Stop => Reply::Stopped(serde_json::from_slice(bytes)?),
             Self::Send { .. } | Self::Notify { .. } => Reply::Done(serde_json::from_slice(bytes)?),
@@ -183,7 +183,7 @@ impl Request {
             Self::Public(PublicRequest::Pane(
                 PaneRequest::Send { .. } | PaneRequest::Notify { .. },
             )) => Reply::Done(serde_json::from_slice(bytes)?),
-            Self::Public(PublicRequest::Status) => Reply::Status(serde_json::from_slice(bytes)?),
+            Self::Public(PublicRequest::Status) => Reply::Status(crate::json::parse(bytes)?),
             Self::Public(PublicRequest::List) => Reply::List(serde_json::from_slice(bytes)?),
             Self::Public(PublicRequest::Stop) => Reply::Stopped(serde_json::from_slice(bytes)?),
             Self::Internal(InternalRequest::Hello) => {
