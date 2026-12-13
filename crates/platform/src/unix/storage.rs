@@ -1,6 +1,10 @@
 //! State-file reads and durable, serialized atomic writes.
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::{
+    fs::{File, OpenOptions, TryLockError},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
 
 pub fn config_dir() -> PathBuf {
     directories::ProjectDirs::from("", "", "gmux")
@@ -8,6 +12,52 @@ pub fn config_dir() -> PathBuf {
         .config_dir()
         .to_owned()
 }
+
+fn open_lock(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+}
+
+fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
+    let lock = open_lock(path)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+pub struct DaemonLocks {
+    _state: File,
+    _socket: File,
+}
+
+/// Return None when another launcher owns this socket. Once the socket is
+/// ours, a state conflict cannot be resolved by attaching here.
+pub fn try_lock_daemon(socket: &Path) -> anyhow::Result<Option<DaemonLocks>> {
+    if let Some(parent) = socket.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let Some(socket) = try_lock(&super::ipc::companion_at(socket, ".lock"))? else {
+        return Ok(None);
+    };
+    let state = try_lock_daemon_state()?.ok_or(gmux_protocol::control::DaemonAlreadyRunning)?;
+    Ok(Some(DaemonLocks {
+        _state: state,
+        _socket: socket,
+    }))
+}
+
+pub fn try_lock_daemon_state() -> std::io::Result<Option<File>> {
+    let directory = config_dir();
+    std::fs::create_dir_all(&directory)?;
+    try_lock(&directory.join(".daemon.lock"))
+}
+
 pub fn load<T: serde::de::DeserializeOwned + Default>(name: &str) -> anyhow::Result<T> {
     load_at(&config_dir().join(name))
 }
@@ -50,10 +100,7 @@ pub fn with_lock_at<T>(
     path: &Path,
     operation: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    use std::{
-        fs::OpenOptions,
-        os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
-    };
+    use std::os::fd::AsRawFd;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path
         .file_name()
@@ -61,12 +108,7 @@ pub fn with_lock_at<T>(
     let mut lock_name = std::ffi::OsString::from(".");
     lock_name.push(name);
     lock_name.push(".lock");
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(parent.join(lock_name))?;
+    let lock = open_lock(&parent.join(lock_name))?;
     loop {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
             break;

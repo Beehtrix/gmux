@@ -1,27 +1,12 @@
 //! Poll PTYs, frontend traffic, control requests, and save completions.
 use super::*;
 use crate::persistence::SaveMode;
+use gmux_protocol::control::DaemonAlreadyRunning;
 
 /// Run without initializing GTK or creating a graphics context.
 pub fn run() -> anyhow::Result<()> {
     let path = gmux_platform::unix::ipc::socket_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .open(gmux_platform::unix::ipc::companion_path(".lock"))?;
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
-        let error = std::io::Error::last_os_error();
-        if error.kind() == std::io::ErrorKind::WouldBlock {
-            return Err(gmux_protocol::control::DaemonAlreadyRunning.into());
-        }
-        return Err(error.into());
-    }
+    let _locks = storage::try_lock_daemon(&path)?.ok_or(DaemonAlreadyRunning)?;
     // Blocking these signals before spawning shells lets signalfd wake the poll loop.
     // Child shells restore their signal mask in portable-pty's exec setup.
     let mut mask = unsafe { std::mem::zeroed::<libc::sigset_t>() };
@@ -595,5 +580,3 @@ pub fn run() -> anyhow::Result<()> {
     profile::finish();
     Ok(())
 }
-
-use std::os::unix::fs::OpenOptionsExt;

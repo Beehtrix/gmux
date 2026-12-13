@@ -132,7 +132,7 @@ in restart topology and do not advance its revision. Stop waits for its checkpoi
 write and reports omissions and failures. A failed checkpoint directory or layout
 commit gets one final attempt before exit. Signal shutdown waits for an outstanding
 explicit save, then checkpoints. The worker drains queued writes before the daemon
-releases its execution lock.
+releases its socket and state locks.
 
 A separate client request worker persists workspace definitions and assignments
 together in one atomic write. Slow client disk writes leave the UI free to read
@@ -236,8 +236,10 @@ Its `.stream` companion carries persistent execution client connections. The
 frontend owns a separate `.ui` socket for organization, navigation, and GUI
 requests. The GTK client CLI routes its commands there when the frontend is running.
 The daemon CLI always addresses the daemon socket directly.
-Execution commands remain available after a frontend crash. A lock serializes
-daemon startup; sockets are owner-only.
+Execution commands remain available after a frontend crash. Sockets are owner-only.
+Each daemon exclusively owns its socket and state directory until shutdown.
+To run independent daemons, give each a distinct `GMUX_SOCKET` and
+`XDG_CONFIG_HOME`.
 Protocol version checks reject mismatched binaries. Stream attachment also checks
 the daemon identity returned by the control handshake, and the frontend rejects
 state from a different daemon.
