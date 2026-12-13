@@ -6,7 +6,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Only the daemon binds its process to a directory. Clients and launcher
+// probes continue to resolve the configured path.
+static DAEMON_DIRECTORY: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
 pub fn config_dir() -> PathBuf {
+    if let Some(path) = DAEMON_DIRECTORY.lock().unwrap().as_ref() {
+        return path.clone();
+    }
+    configured_directory()
+}
+
+fn configured_directory() -> PathBuf {
     directories::ProjectDirs::from("", "", "gmux")
         .unwrap()
         .config_dir()
@@ -30,14 +41,40 @@ fn try_lock(lock: File) -> std::io::Result<Option<File>> {
     }
 }
 
-pub struct DaemonLocks {
-    _state: File,
+pub struct DaemonStorage {
+    _state: DaemonState,
     _socket: File,
 }
 
-/// Return None when another launcher owns this socket. Once the socket is
-/// ours, a state conflict cannot be resolved by attaching here.
-pub fn try_lock_daemon(socket: &Path, directory: &Path) -> anyhow::Result<Option<DaemonLocks>> {
+impl DaemonStorage {
+    /// Bind all daemon workers to the locked directory until shutdown.
+    pub fn acquire(socket: &Path) -> anyhow::Result<Self> {
+        let (socket, state) = try_lock_daemon(socket, &configured_directory())?
+            .ok_or(gmux_protocol::control::DaemonAlreadyRunning)?;
+        let mut active = DAEMON_DIRECTORY.lock().unwrap();
+        anyhow::ensure!(active.is_none(), "Daemon storage already active");
+        *active = Some(state.path());
+        Ok(Self {
+            _state: state,
+            _socket: socket,
+        })
+    }
+}
+
+impl Drop for DaemonStorage {
+    fn drop(&mut self) {
+        *DAEMON_DIRECTORY.lock().unwrap() = None;
+    }
+}
+
+/// A busy socket can still accept a client. A busy state directory alone
+/// means there is no daemon to attach to at this socket.
+pub fn socket_busy(socket: &Path, directory: &Path) -> anyhow::Result<bool> {
+    let target = std::fs::canonicalize(socket);
+    Ok(try_lock_daemon(target.as_deref().unwrap_or(socket), directory)?.is_none())
+}
+
+fn try_lock_daemon(socket: &Path, directory: &Path) -> anyhow::Result<Option<(File, DaemonState)>> {
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -46,15 +83,34 @@ pub fn try_lock_daemon(socket: &Path, directory: &Path) -> anyhow::Result<Option
     };
     let state =
         try_lock_daemon_state(directory)?.ok_or(gmux_protocol::control::DaemonAlreadyRunning)?;
-    Ok(Some(DaemonLocks {
-        _state: state,
-        _socket: socket,
-    }))
+    Ok(Some((socket, state)))
 }
 
-pub fn try_lock_daemon_state(directory: &Path) -> std::io::Result<Option<File>> {
+pub struct DaemonState {
+    directory: File,
+    _location: File,
+}
+
+impl DaemonState {
+    /// Keep I/O on the locked directory even if its name is replaced.
+    pub fn path(&self) -> PathBuf {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd()))
+    }
+}
+
+pub fn try_lock_daemon_state(directory: &Path) -> std::io::Result<Option<DaemonState>> {
     std::fs::create_dir_all(directory)?;
-    try_lock(File::open(directory)?)
+    // The sibling lock survives replacement. The directory lock covers aliases.
+    let Some(location) = try_lock(open_lock(&directory.with_file_name(".gmux-owner"))?)? else {
+        return Ok(None);
+    };
+    Ok(
+        try_lock(File::open(directory)?)?.map(|directory| DaemonState {
+            directory,
+            _location: location,
+        }),
+    )
 }
 
 pub fn load<T: serde::de::DeserializeOwned + Default>(name: &str) -> anyhow::Result<T> {

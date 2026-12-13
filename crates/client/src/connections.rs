@@ -568,12 +568,12 @@ fn set_remote_access(
     .is_none()
     {
         storage::with_state_lock("remote-access.json", |path| {
-            let _state = storage::try_lock_daemon_state(&storage::config_dir())?.ok_or_else(|| {
+            let state = storage::try_lock_daemon_state(path.parent().unwrap())?.ok_or_else(|| {
                 anyhow::anyhow!(
                     "The daemon state is in use. Check GMUX_SOCKET before changing remote access."
                 )
             })?;
-            storage::save_locked_at(path, remote_access)
+            storage::save_locked_at(&state.path().join("remote-access.json"), remote_access)
         })?;
     }
     Ok(())

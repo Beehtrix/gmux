@@ -175,11 +175,7 @@ async fn check_stalled_handshake(endpoint: &Endpoint, directory: &Path) -> anyho
             tokio::time::sleep(Duration::from_millis(250)).await;
             let socket = control.clone();
             let directory = directory.to_owned();
-            if runtime::blocking(move || {
-                storage::try_lock_daemon(&socket, &directory).map(|locks| locks.is_some())
-            })
-            .await?
-            {
+            if !runtime::blocking(move || storage::socket_busy(&socket, &directory)).await? {
                 break;
             }
         }
@@ -206,11 +202,7 @@ async fn spawn_daemon(
             // Retry Hello while the winning launcher owns this socket. If only
             // the state is busy, no daemon will appear here.
             if competing
-                && storage::try_lock_daemon(
-                    &gmux_platform::unix::ipc::socket_path(),
-                    &log_directory,
-                )?
-                .is_none()
+                && storage::socket_busy(&gmux_platform::unix::ipc::socket_path(), &log_directory)?
             {
                 return Ok((command, StartedChild(None)));
             }
