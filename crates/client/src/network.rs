@@ -162,7 +162,7 @@ async fn read_handshake_async(stream: &mut tokio::net::TcpStream) -> anyhow::Res
         stream.read_exact(&mut bytes[length..length + size]).await?;
         length += size;
         if bytes[length - 1] == b'\n' {
-            return Ok(serde_json::from_slice(&bytes[..length])?);
+            return Ok(gmux_protocol::json::parse(&bytes[..length])?);
         }
         if length == bytes.len() {
             anyhow::ensure!(
@@ -525,6 +525,11 @@ mod tests {
                 true,
             ),
             (vec![b' '; padding + 1], b"{\"ok\":true}\n".to_vec(), false),
+            (
+                br#"{"home_directory":{"unix_base64":"L/8=","un\u0069x_base64":"L/4="}}"#.to_vec(),
+                b"\n".to_vec(),
+                false,
+            ),
             (b"{\"ok\":true}".to_vec(), Vec::new(), false),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();

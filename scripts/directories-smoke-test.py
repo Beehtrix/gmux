@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 
 from cargo_test_support import cargo_binary
@@ -37,6 +38,18 @@ with (artifacts / "directories-smoke.log").open("w") as log, AppFixture() as ser
         command = [gmux] if local else [gmux, "--connection", "owner"]
         env = server.env if local else remote.env
         return json.loads(subprocess.check_output([*command, *args], env=env, timeout=10))
+
+    with scenario("ambiguous directory fields cannot open a pane through RPC or the Unix socket"):
+        request = ('{"method":"new","directory":{"unix_base64":"L/8=","unix_base64":"%s"}}'
+                   % raw_value["unix_base64"])
+        result = subprocess.run([gmux, "rpc", request], env=server.env, capture_output=True, timeout=10)
+        assert result.returncode and b"Duplicate" in result.stderr, result
+        with socket.socket(socket.AF_UNIX) as stream:
+            stream.settimeout(5)
+            stream.connect(server.env["GMUX_SOCKET"])
+            stream.sendall(request.encode() + b"\n")
+            assert "error" in json.loads(stream.makefile("rb").readline())
+        assert not cli("list", local=True)["tabs"]
 
     with scenario("local and TCP clients preserve the daemon home and explicit starting directories"):
         for local in (True, False):

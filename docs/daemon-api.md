@@ -170,7 +170,8 @@ request opens `/tmp/a-` followed by byte `0xff`.
 {"method":"new","directory":{"unix_base64":"L3RtcC9hLf8="}}
 ```
 
-Both forms reject NUL bytes. The object form rejects valid UTF-8 paths.
+Both forms reject NUL bytes. The object form rejects valid UTF-8 paths,
+duplicate keys and extra fields.
 Control replies, handshakes, stream events and saved directories use the same
 encoding. Titles and labels may show replacement characters for invalid bytes.
 

@@ -8,6 +8,7 @@ pub mod directory;
 pub mod glyphs;
 pub mod graphics;
 pub mod hyperlinks;
+pub mod json;
 pub mod model;
 pub mod network;
 pub mod program_status;

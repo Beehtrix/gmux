@@ -295,7 +295,7 @@ fn run() -> anyhow::Result<()> {
             },
         })?,
         Command::Stop => serde_json::to_value(PublicRequest::<u64>::Stop)?,
-        Command::Rpc { request } => serde_json::from_str(&request)?,
+        Command::Rpc { request } => gmux_protocol::json::parse(request.as_bytes())?,
         Command::Connection { command } => match command {
             ConnectionCommand::List => json!({"method":"connection-list"}),
             ConnectionCommand::Add {

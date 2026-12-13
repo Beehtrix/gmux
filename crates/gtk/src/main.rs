@@ -319,7 +319,7 @@ fn main() -> anyhow::Result<()> {
             Command::Screenshot { path } => serde_json::to_value(PublicRequest::Screenshot {
                 path: std::path::absolute(path)?,
             })?,
-            Command::Rpc { request } => serde_json::from_str(&request)?,
+            Command::Rpc { request } => gmux_protocol::json::parse(request.as_bytes())?,
         };
         let response = if let Some(connection) = cli.connection {
             if connection != "local" {

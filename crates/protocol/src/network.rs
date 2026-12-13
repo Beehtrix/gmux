@@ -103,7 +103,7 @@ pub fn read_json(reader: &mut impl BufRead, limit: usize) -> anyhow::Result<Valu
         bytes.len() <= limit && bytes.last() == Some(&b'\n'),
         "Invalid or oversized network message"
     );
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(crate::json::parse(&bytes)?)
 }
 pub fn write_json(writer: &mut impl Write, value: &impl Serialize) -> anyhow::Result<()> {
     // Serialize before writing so JSON fragments do not each need a socket

@@ -194,7 +194,7 @@ impl Server {
                             serde_json::json!({"error": "Could not read request"})
                         } else if line.len() > 1_048_576 {
                             serde_json::json!({"error": "Request is too large"})
-                        } else if let Ok(body) = serde_json::from_str(&line) {
+                        } else if let Ok(body) = gmux_protocol::json::parse(line.as_bytes()) {
                             let (reply, response) = mpsc::sync_channel(1);
                             if sender.try_send(Request { body, reply }).is_err() {
                                 serde_json::json!({"error": "Request queue is full"})
@@ -350,7 +350,7 @@ fn call_on(
         stream.write_all(b"\n")?;
         let mut response = String::new();
         BufReader::new(stream).read_line(&mut response)?;
-        let value: Value = serde_json::from_str(&response)?;
+        let value = gmux_protocol::json::parse(response.as_bytes())?;
         if let Some(error) = value.get("error") {
             anyhow::bail!("{}", error.as_str().unwrap_or("Request failed"));
         }
