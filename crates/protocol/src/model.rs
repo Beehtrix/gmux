@@ -1,9 +1,6 @@
 //! Shared execution snapshots, identities, and terminal appearance values.
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::Path};
 mod state;
 pub use state::{DaemonId, ExecutionSnapshot, ExecutionTab, PaneRef, PaneTree, TabRef};
 pub fn is_machine_directory(path: &Path) -> bool {
@@ -38,21 +35,6 @@ pub enum CursorStyle {
 }
 impl CursorStyle {
     pub const ALL: [Self; 4] = [Self::Bar, Self::Block, Self::Underline, Self::HollowBlock];
-}
-
-pub fn pane_directories<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<HashMap<u64, PathBuf>, D::Error> {
-    // JSON object keys are strings. Parse IDs explicitly so this also works
-    // when a tagged request buffers the session before deserializing it.
-    HashMap::<String, PathBuf>::deserialize(deserializer)?
-        .into_iter()
-        .map(|(id, path)| {
-            id.parse()
-                .map(|id| (id, path))
-                .map_err(serde::de::Error::custom)
-        })
-        .collect()
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -81,6 +81,7 @@ pub struct ListPane {
     pub id: u64,
     pub reference: PaneRef,
     pub title: String,
+    #[serde(with = "crate::directory")]
     pub directory: PathBuf,
     pub exited: bool,
     pub busy: bool,

@@ -13,7 +13,7 @@ import subprocess
 import time
 
 from cargo_test_support import cargo_binary
-from test_support import AppFixture, create_tab_when_connected, scenario, wait_for
+from test_support import AppFixture, create_tab_when_connected, directory_value, scenario, wait_for
 from wayland_test_support import ensure_wayland_session, WaylandInput
 
 ensure_wayland_session()
@@ -106,7 +106,8 @@ with scenario("a standalone GTK client aggregates remotes and owns workspaces wi
         server.rpc("send", pane=original["pane"], text="python3 -c " + shlex.quote(code), enter=True)
         wait_for(lambda: native.clipboard_text() == text)
     assert isinstance(command(receiver, "rpc", json.dumps(dict(method="read", pane=original["pane"])))["text"], str)
-    assert "absolute" in command(receiver, "new", "--directory", "relative", check=False)
+    for relative in ("relative", os.fsdecode(b"relative-\xff")):
+        assert "absolute" in command(receiver, "new", "--directory", relative, check=False)
     created = command(receiver, "new", "--directory", "~/project")
     assert next(tab for tab in server.rpc("list")["tabs"] if tab["id"] == created["tab"])["panes"][0]["directory"] == str(remote_home / "project")
     command(receiver, "close-tab", "--connection", "server", "--tab", created["tab"])
@@ -154,11 +155,16 @@ with scenario("a standalone GTK client aggregates remotes and owns workspaces wi
         for args in (("quit",), ("screenshot", str(receiver.path / "unexpected.png")), ("workspace", "add", "--name", "Unexpected"), ("focus", "--workspace", "1")):
             assert "omit --connection" in command(receiver, *args, "--connection", connection, check=False)
     assert app.poll() is None and server_process.poll() is None
-    workspace = command(receiver, "workspace", "add", "--name", "Remote project", "--connection-directory", "server=~/project")["workspace"]
+    other_path = other.path / os.fsdecode(b"project=\xff")
+    other_path.mkdir()
+    workspace = command(receiver, "workspace", "add", "--name", "Remote project",
+                        "--connection-directory", "server=~/project",
+                        "--connection-directory", f"other={other_path}")["workspace"]
     assert receiver.rpc("list")["workspaces"][0]["directories"][original["daemon"]] == "~/project"
     command(receiver, "workspace", "edit", workspace, "--name", "Build", "--connection-directory", "server=~/build")
     definition = receiver.rpc("list")["workspaces"][0]
-    assert definition["name"] == "Build" and definition["directories"][original["daemon"]] == "~/build"
+    assert definition["name"] == "Build"
+    assert definition["directories"] == {original["daemon"]: "~/build", second["daemon"]: directory_value(other_path)}
     temporary = command(receiver, "workspace", "add", "--name", "Temporary")["workspace"]
     receiver.rpc("move", connection="other", tab=second["tab"], workspace=temporary)
     command(receiver, "workspace", "remove", temporary)
@@ -220,6 +226,7 @@ with scenario("a standalone GTK client aggregates remotes and owns workspaces wi
         os.kill(server_process.pid,signal.SIGCONT)
     app=receiver.start(standalone,"--connection","renamed","--directory","~/project",stdout=log,stderr=log)
     wait_for(lambda:len(receiver.rpc("list")["tabs"])==3)
+    assert receiver.rpc("list")["workspaces"][0]["directories"] == definition["directories"]
     created=next(t for t in server.rpc("list")["tabs"] if t["id"]!=original["tab"])
     assert created["panes"][0]["directory"]==str(remote_home/"project")
     command(receiver,"close-tab","--connection","renamed","--tab",created["id"])

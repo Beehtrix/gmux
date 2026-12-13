@@ -1,5 +1,8 @@
 //! Organization and navigation requests served by execution clients.
-use crate::client::model::{DaemonId, PaneRef, Session, TabRef, WorkspaceCatalog};
+use crate::client::model::{
+    DaemonId, PaneRef, Session, TabRef, WorkspaceCatalog, workspace_directories,
+};
+use gmux_protocol::directory;
 pub type PaneRequest = gmux_protocol::control::PaneRequest<PaneRef>;
 pub type TabCommand = gmux_protocol::control::TabCommand<PaneRef, TabRef>;
 use serde::{Deserialize, Serialize};
@@ -9,9 +12,14 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[serde(tag = "method", rename_all = "kebab-case")]
 pub enum Command<P = PaneRef, T = TabRef> {
     New {
+        #[serde(default, with = "directory::optional")]
         directory: Option<PathBuf>,
         /// Resolve relative paths against the CLI's directory only for local execution.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            with = "directory::optional",
+            skip_serializing_if = "Option::is_none"
+        )]
         directory_base: Option<PathBuf>,
         name: Option<String>,
         #[serde(
@@ -23,15 +31,18 @@ pub enum Command<P = PaneRef, T = TabRef> {
     },
     WorkspaceAdd {
         name: String,
+        #[serde(default, with = "directory::optional")]
         directory: Option<PathBuf>,
-        #[serde(default)]
+        #[serde(default, with = "workspace_directories")]
         directories: BTreeMap<DaemonId, PathBuf>,
         tab: Option<T>,
     },
     WorkspaceEdit {
         workspace: u64,
         name: String,
+        #[serde(default, with = "directory::optional")]
         directory: Option<PathBuf>,
+        #[serde(default, with = "workspace_directories::optional")]
         directories: Option<BTreeMap<DaemonId, PathBuf>>,
     },
     WorkspaceRemove {
@@ -93,7 +104,9 @@ pub enum PublicRequest {
     List,
     Launch {
         connection: Option<String>,
+        #[serde(default, with = "directory::optional")]
         directory: Option<PathBuf>,
+        #[serde(default, with = "directory::optional")]
         directory_base: Option<PathBuf>,
         #[serde(default)]
         new_window: bool,
@@ -444,7 +457,8 @@ mod tests {
     #[test]
     fn client_sessions_round_trip_qualified_directories() {
         use crate::client::model::{Layout, TabState};
-        use std::collections::HashMap;
+        use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt};
+        let directory = OsStr::from_bytes(b"/tmp/\xff");
         let daemon = DaemonId::from_bytes([1; 16]);
         let tab = TabRef { daemon, id: 1 };
         let pane = PaneRef { daemon, id: 2 };
@@ -456,7 +470,7 @@ mod tests {
                 custom_name: false,
                 workspace: None,
                 layout: Layout::Pane(pane),
-                directories: HashMap::from([(pane, PathBuf::from("/tmp"))]),
+                directories: HashMap::from([(pane, directory.into())]),
                 active: pane,
             }],
             active: Some(tab),
@@ -464,7 +478,7 @@ mod tests {
         };
         let wire = serde_json::to_value(&session).unwrap();
         let decoded: Session = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(decoded.tabs[0].directories[&pane], PathBuf::from("/tmp"));
+        assert_eq!(decoded.tabs[0].directories[&pane], directory);
         assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
         let mut invalid = wire;
         invalid["tabs"][0]["directories"] = json!([[pane, "/tmp"], [pane, "/other"]]);

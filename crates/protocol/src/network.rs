@@ -86,6 +86,7 @@ pub struct Handshake {
 pub struct ConnectionInfo {
     pub version: u32,
     pub daemon: DaemonId,
+    #[serde(with = "crate::directory")]
     pub home_directory: PathBuf,
     pub machine_kind: crate::model::MachineKind,
     pub hostname: String,

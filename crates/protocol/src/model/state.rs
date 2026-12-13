@@ -103,8 +103,51 @@ pub struct ExecutionTab {
     pub name: String,
     pub custom_name: bool,
     pub layout: PaneTree,
-    #[serde(deserialize_with = "super::pane_directories")]
+    #[serde(with = "pane_directories")]
     pub directories: HashMap<u64, PathBuf>,
+}
+
+mod pane_directories {
+    use super::*;
+    use crate::directory::Directory;
+    use serde::de::{self, Error as _};
+
+    pub fn serialize<S: serde::Serializer>(
+        paths: &HashMap<u64, PathBuf>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(paths.iter().map(|(pane, path)| (pane, Directory(path))))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<HashMap<u64, PathBuf>, D::Error> {
+        struct Directories;
+        impl<'de> de::Visitor<'de> for Directories {
+            type Value = HashMap<u64, PathBuf>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of pane IDs to directories")
+            }
+
+            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                // Buffered tagged requests retain JSON object keys as strings.
+                #[derive(Deserialize)]
+                struct Id<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+                let mut paths = HashMap::new();
+                while let Some(Id(key)) = map.next_key()? {
+                    let id = key.parse().map_err(A::Error::custom)?;
+                    let Directory(path) = map.next_value()?;
+                    if paths.insert(id, path).is_some() {
+                        return Err(A::Error::custom("Duplicate pane directory"));
+                    }
+                }
+                Ok(paths)
+            }
+        }
+        deserializer.deserialize_map(Directories)
+    }
 }
 /// Live topology sent to clients. Persistence metadata belongs to the daemon.
 #[derive(Clone, Default, Serialize, Deserialize)]

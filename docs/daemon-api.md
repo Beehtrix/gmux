@@ -78,10 +78,10 @@ port. Omitting the port uses `network::DEFAULT_PORT`, which is `7331`. Use
 `server:8400` or `[::1]:8400` to override it.
 
 TCP listening is opt-in. The connection begins with one newline-terminated JSON
-handshake. The current protocol version is 54.
+handshake. The current protocol version is 55.
 
 ```json
-{"version":54,"channel":"control","token":"shared-token","daemon":"expected-identity"}
+{"version":55,"channel":"control","token":"shared-token","daemon":"expected-identity"}
 ```
 
 Choose `control` or `stream` for `channel`. Omit `token` for a listener configured
@@ -106,10 +106,11 @@ the caller.
 
 Local and TCP control connections support these methods:
 
-- `status` reports identity, version, process ID, `hostname`, `bound_address`,
-  attached Unix and TCP stream counts in `local_clients` and `remote_clients`,
-  execution statistics, and `frontend_resources` with admitted stream count,
-  retained output capacity, optional screen-cache bytes, and their daemon limits.
+- `status` reports identity, version, process ID, `hostname`, `home_directory`,
+  `bound_address`, Unix and TCP stream counts in `local_clients` and
+  `remote_clients`, execution statistics, and `frontend_resources` with admitted
+  stream count, retained output capacity, optional screen-cache bytes, and
+  their daemon limits.
   Connection display names are client-owned aliases; `hostname`
   always identifies the daemon's host.
 - `scrollback` inspects or updates the daemon's saved per-terminal byte and
@@ -156,6 +157,21 @@ Pane targets must be explicit over TCP. Destination directories must be absolute
 or begin with `~/`, which the destination daemon expands. Local CLI commands
 resolve relative paths against the calling shell. The daemon CLI never uses a
 local shell's `GMUX_PANE` to select a remote pane.
+
+### Directory encoding
+
+`directory`, `home_directory`, and values in `directories` use JSON strings
+for UTF-8 paths. Other Unix paths use a single `unix_base64` field containing
+the complete pathname bytes in standard padded Base64. For example, this
+request opens `/tmp/a-` followed by byte `0xff`.
+
+```json
+{"method":"new","directory":{"unix_base64":"L3RtcC9hLf8="}}
+```
+
+Both forms reject NUL bytes. The object form rejects valid UTF-8 paths.
+Control replies, handshakes, stream events and saved directories use the same
+encoding. Titles and labels may show replacement characters for invalid bytes.
 
 ### Terminal export
 
@@ -205,7 +221,7 @@ when no daemon is running, so local execution can be disabled after a failed sta
 After a successful TCP stream handshake, send:
 
 ```json
-{"method":"attach","version":54,"daemon":"returned-identity"}
+{"method":"attach","version":55,"daemon":"returned-identity"}
 {"method":"subscribe","panes":[2]}
 {"method":"resize","pane":2,"cols":80,"rows":24}
 ```
@@ -576,7 +592,7 @@ three RGB foreground bytes, three RGB background bytes, one flags byte, one
 decoration byte, and three RGB underline-color bytes. The complete UTF-8 text
 immediately follows, without zero padding or a terminator. Length zero represents
 an empty cell. Lengths above 260, malformed UTF-8, embedded NUL, truncated cells, and trailing
-cell data are rejected. This is stream protocol version 54. Clients must match
+cell data are rejected. This is stream protocol version 55. Clients must match
 the daemon's version.
 
 Flag bits 0-5 mean bold, italic, faint, blink, strike, and invisible.

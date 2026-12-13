@@ -66,6 +66,38 @@ fn header(packet: &Packet) -> Vec<u8> {
     bytes
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_directory_records_charge_encoded_bytes_and_retain_the_original_path() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    let directory = PathBuf::from(OsString::from_vec(vec![0xff; 4095]));
+    let packet = Packet::Git(GitMetadata {
+        id: 7,
+        directory: directory.clone(),
+        branch: "main".into(),
+    });
+    let mut bytes = Vec::new();
+    packet.encode_into(&mut bytes).unwrap();
+    let limit = bytes.len();
+    assert!(
+        packet
+            .encode_into_limit(&mut bytes, directory.as_os_str().len())
+            .is_err()
+    );
+    assert_eq!(bytes.len(), limit);
+    let record = packet.encode_into_limit(&mut bytes, limit).unwrap();
+    let mut reader = bytes.as_slice();
+    for _ in 0..2 {
+        let decoded = Packet::read(&mut reader).unwrap();
+        assert!(decoded.memory_size() <= record.decode_bytes());
+        let Packet::Git(git) = decoded else {
+            panic!("Expected Git metadata")
+        };
+        assert_eq!(git.directory, directory);
+    }
+    assert!(reader.is_empty());
+}
+
 #[test]
 fn mixed_typed_events_and_heartbeats_keep_binary_data_and_order() {
     let events = events();

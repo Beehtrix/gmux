@@ -120,11 +120,14 @@ impl Endpoint {
                         std::time::Instant::now() + gmux_protocol::network::TIMEOUT,
                     )
                     .await?;
-                    return Ok(
-                        serde_json::json!({"version":gmux_protocol::transport::VERSION,"daemon":client.daemon,
-                        "hostname":client.hostname,"home_directory":client.home_directory,
-                        "machine_kind":client.machine_kind,"quitting":false}),
-                    );
+                    return Ok(serde_json::json!({
+                        "version": gmux_protocol::transport::VERSION,
+                        "daemon": client.daemon,
+                        "hostname": client.hostname,
+                        "home_directory": gmux_protocol::directory::Directory(client.home_directory),
+                        "machine_kind": client.machine_kind,
+                        "quitting": false,
+                    }));
                 }
                 Ok(serde_json::to_value(
                     self.execute_control_request_inner(request).await?,

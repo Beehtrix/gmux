@@ -4,6 +4,7 @@ pub mod bidi;
 pub mod cells;
 pub mod clipboard;
 pub mod control;
+pub mod directory;
 pub mod glyphs;
 pub mod graphics;
 pub mod hyperlinks;

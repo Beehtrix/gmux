@@ -287,13 +287,14 @@ impl Record {
 /// Allocation bound for the stream payload schemas, computed without allocating
 /// or decoding strings. Clipboard lengths and image dimensions are checked
 /// against the framed payload before allocating their binary buffers. Strings
-/// use at most their encoded length.
+/// use at most their encoded length. Base64 directories decode directly
+/// from serde's string slice into a smaller owned path.
 /// Four times the input covers the input itself, serde's geometrically grown
 /// escape scratch and owned strings. Each object gets 2048 bytes for typed
 /// structs, Vec minimum capacity and tree boxes. Arrays
 /// get 32 bytes. Array commas get 64 bytes for geometric growth of scalar, tuple
-/// and String vectors. Object commas get 256 bytes for both hash tables in
-/// pane_directories, including rounding, keys and temporary storage.
+/// and String vectors. Object commas get 256 bytes for the pane directory
+/// hash table, including rounding, keys and growth.
 /// The largest vector struct, Metadata, is charged at its object opener instead.
 /// These constants must be audited when stream payloads or their reachable types change.
 /// Duplicate/unknown fields still count. Limit nesting before serde recursion.

@@ -517,7 +517,8 @@ impl Ui {
                     "sidebar_visible": self.split.shows_sidebar(),
                     "sidebar_collapsed": self.split.is_collapsed(),
                     "workspaces": self.catalog.borrow().workspaces.iter().map(|workspace| json!({
-                        "id": workspace.id, "name": workspace.name, "directories": workspace.directories,
+                        "id": workspace.id, "name": workspace.name,
+                        "directories": model::workspace_directories::Ref(&workspace.directories),
                         "tabs": tabs.iter().filter(|tab| tab.workspace == Some(workspace.id)).count(),
                         "unread": tabs.iter().any(|tab| tab.workspace == Some(workspace.id) && !tab.unread.is_empty()),
                     })).collect::<Vec<_>>(),
@@ -536,7 +537,7 @@ impl Ui {
                         "panes": tab.layout.borrow().ids().iter().filter_map(|id| tab.panes.get(id))
                             .map(|pane| json!({"id": pane.id.id, "title": pane.title.text().to_string(),
                                 "reference": pane.id,
-                                "directory": pane.directory(), "exited": pane.exited(),
+                                "directory": gmux_protocol::directory::Directory(pane.directory()), "exited": pane.exited(),
                                 "progress": pane.progress(),
                                 "program_status": pane.program_status().as_deref(),
                                 "unread": tab.unread.contains(&pane.id)})).collect::<Vec<_>>()
