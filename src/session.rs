@@ -664,11 +664,16 @@ impl TerminalSession {
                 if batch != 0 && Instant::now() >= read_deadline {
                     break;
                 }
+                // A full input queue must not stop this loop: a program that
+                // writes before it reads needs the output drained to reach its
+                // read, and the queue bound lives in send(), not here (#113).
+                // A full input queue must not stop this loop: a program that
+                // writes before it reads needs the output drained to reach its
+                // read, and the queue bound lives in send(), not here (#113).
                 if pty.eof
                     || self.engine.read_pending() != 0
                     || self.kitty_media.is_some()
                     || !self.output_tail.is_empty()
-                    || pending.len() > 2 * gmux_protocol::transport::MAX_PASTE - 512 * 1024
                 {
                     read_budget_exhausted =
                         self.kitty_media.is_some() || !self.output_tail.is_empty();
@@ -1136,6 +1141,37 @@ mod tests {
             .notifications
             .iter()
             .any(|message| message.body.as_ref() == text)
+    }
+
+    fn queued_input(session: &TerminalSession) -> usize {
+        session.pty.as_ref().unwrap().pending.borrow().len()
+    }
+
+    // #113: a full input queue must not stop the read loop. While the queue is
+    // over the threshold the daemon still asked for POLLIN, so the descriptor
+    // stayed readable, the loop woke without reading, and a program that writes
+    // before it reads never reached its read.
+    #[test]
+    fn a_full_input_queue_does_not_stall_the_output() {
+        let directory = TestDirectory::new();
+        let mut session = start(
+            1,
+            &directory.0,
+            "i=0; while [ $i -lt 4096 ]; do printf 'gmux-output-marker-0123456789\\n'; i=$((i+1)); done; sleep 30",
+        );
+        let chunk = vec![b'x'; 16 * 1024];
+        wait_for(|| {
+            // A client that keeps pasting holds the queue at its ceiling; every
+            // one of these polls starts with more than 7.5 MiB waiting to write.
+            while session.send(&chunk).is_ok() {}
+            assert!(
+                queued_input(&session) > 2 * gmux_protocol::transport::MAX_PASTE - 512 * 1024,
+                "the test lost its premise: queue {}",
+                queued_input(&session)
+            );
+            session.poll();
+            session.text().unwrap().contains("gmux-output-marker")
+        });
     }
 
     #[test]
